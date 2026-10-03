@@ -40,7 +40,7 @@ export default function IssuesPage() {
 
   async function loadIssues() {
     try {
-      const data = await fetchAPI('/issues');
+      const data = await fetchAPI('/issues?type=ISSUE');
       setIssues(data);
     } catch (err) {
       console.error(err);
