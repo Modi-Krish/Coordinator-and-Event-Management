@@ -306,6 +306,11 @@ export class UsersService {
       status: true,
       locationSharingEnabled: true,
       lastLocationAt: true,
+      locationHistory: {
+        take: 1,
+        orderBy: { recordedAt: 'desc' },
+        select: { latitude: true, longitude: true, accuracy: true },
+      },
     } satisfies Prisma.UserSelect;
 
     let targetUsers: Array<Prisma.UserGetPayload<{ select: typeof select }>>;
@@ -332,6 +337,8 @@ export class UsersService {
         locationStatus = ageMs <= LOCATION_STALE_THRESHOLD_MS ? 'LIVE' : 'STALE';
       }
 
+      const latest = u.locationSharingEnabled ? u.locationHistory?.[0] : undefined;
+
       return {
         userId: u.id,
         name: u.name,
@@ -340,6 +347,9 @@ export class UsersService {
         locationSharingEnabled: u.locationSharingEnabled,
         lastLocationAt: u.lastLocationAt,
         locationStatus,
+        lat: latest?.latitude ?? null,
+        lng: latest?.longitude ?? null,
+        accuracy: latest?.accuracy ?? null,
       };
     });
   }

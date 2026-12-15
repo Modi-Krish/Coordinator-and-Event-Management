@@ -4,6 +4,25 @@ This changelog records verified software modifications, architectural milestones
 
 ---
 
+## [1.4.1] — 2026-12-15
+
+### Runtime, Session, Map, Team, Call & Persistent Storage Fixes
+- **Summary:** Resolves the remaining high-priority operational and UI defects from `1.4.0`: silent WebRTC calls, empty live map, unreachable Team user creation, wrong dashboard KPIs, 1-hour session expiry, and ephemeral attachment loss on Render's free tier.
+- **Backend Changes:**
+  - **Session Refresh (`ISSUE-08`):** Added `SupabaseAdminService.refreshSession`, `RefreshDto`, and `POST /auth/refresh`. `POST /auth/login` and `POST /auth/register` now include `refresh_token` and `expires_in`.
+  - **Persistent Attachment Storage (`ISSUE-05`):** Added `SupabaseStorageService` and `RoutingStorageService` behind `IStorageService`, plus `getStorageDriver` / `getSupabaseStorageBucket` in `common/env.ts`. Automatically stores attachments in a private Supabase Storage bucket when `RENDER=true` without `UPLOAD_DIR` (or when `STORAGE_DRIVER=supabase` / `SUPABASE_STORAGE_BUCKET` is set), and `FilesController` issues `302` redirects to short-lived signed storage URLs.
+  - **Locations & Dashboard Stats (`ISSUE-21`, `ISSUE-26`):** `UsersService.getTeamLocations` now includes latest `lat`, `lng`, and `accuracy` when `locationSharingEnabled` is `true`; `IssuesService.getDashboardStats` now counts all open issue states (`REPORTED`, `RECEIVED`, `ASSIGNED`, `ACCEPTED`, `IN_PROGRESS`, `ESCALATED`), completed states (`RESOLVED`, `VERIFIED`, `CLOSED`), and `critical` open issues.
+- **Frontend Changes:**
+  - **WebRTC Calls (`ISSUE-20`):** Fixed stale `targetId` closure in `CallProvider.tsx`, queued early ICE candidates until `remoteDescription` is set, kept audio media elements mounted without `display: none`, displayed remote/local `<video>` elements with camera toggle for video calls, and auto-rejected second incoming calls while busy.
+  - **Live Map & Location Sharing (`ISSUE-21`, `ISSUE-22`):** Fixed `map/page.tsx` to call `/users/locations`, read `locationSharingEnabled`, render a MapLibre GL map with layer filters, and reload on socket reconnect. Updated `LocationSharingControl.tsx` to resume `watchPosition` on reload when enabled and sync sibling instances.
+  - **Team Page (`ISSUE-23`, `ISSUE-10`):** Fixed `roles[]` / `designations[]` mapping, enabled user creation for `ADMIN` and `SUPERVISOR`, fixed search crashes, wired role filtering, and displayed the one-time `temporaryPassword` with a copy button after creation.
+  - **Dashboard (`ISSUE-26`):** Wired `app/page.tsx` to `GET /issues/stats/dashboard` and `GET /users/locations`, fixed `CRITICAL`/escalation checks, computed real average resolution times, and replaced hardcoded `"online"` / `"0"` indicators.
+  - **Auto Token Renewal (`ISSUE-08`):** Updated `lib/api.ts`, `AuthProvider.tsx`, `SocketProvider.tsx`, and `Sidebar.tsx` to store `refresh_token`, proactively refresh before expiry, deduplicate `401` retries, and reconnect sockets on renewal.
+- **Verification:**
+  - `npm run test -w apps/api` passed 492/492 tests in 21 files.
+  - `npm run lint -w apps/api` passed with 0 warnings and 0 errors.
+  - `npm run build -w apps/api` and `npm run build -w apps/web` both passed.
+
 ## [1.4.0] — 2026-12-15
 
 ### Security and Correctness Hardening

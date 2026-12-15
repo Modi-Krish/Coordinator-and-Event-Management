@@ -34,12 +34,6 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 - **Impact:** calls fail behind symmetric NATs and restrictive firewalls (common on mobile networks).
 - **Remedy:** add a managed TURN server. Fix `ISSUE-20` first; until then no call connects reliably anyway.
 
-### `ISSUE-05`: Attachments Live on Local Disk
-- **Severity:** High on Render's free plan (the disk is wiped on every deploy and restart), Medium elsewhere.
-- **Evidence:** [`LocalStorageService`](../../apps/api/src/storage/local-storage.service.ts).
-- **Impact:** evidence photos disappear and their links answer `404`; files are not shared between instances.
-- **Remedy:** an S3/R2 adapter behind `IStorageService` (`PLAN-01`), or a persistent disk via `UPLOAD_DIR`.
-
 ### `ISSUE-06`: No Migrations, Almost No Indexes, No `onDelete` Policy
 - **Severity:** High.
 - **Evidence:** `apps/api/prisma/` contains only `schema.prisma` and the dev seed; the schema has a single `@@index` (redundant with a `@unique`).
@@ -52,22 +46,17 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 - **Impact:** added latency on every call, and a flood of junk tokens is refused but still reaches Supabase, which could exhaust its limits for real users.
 - **Remedy:** verify tokens locally (JWKS) with a short-lived profile cache, and add a per-IP limit in front of authentication.
 
-### `ISSUE-08`: No Refresh Token
-- **Severity:** Medium.
-- **Evidence:** `/auth/login` returns only `access_token`; [`api.ts`](../../apps/web/src/lib/api.ts) clears the session and reloads on `401`.
-- **Impact:** users are signed out about once an hour, losing unsaved input.
-
 ### `ISSUE-09`: Open Sockets Keep Their Original Permissions
 - **Severity:** Medium.
 - **Evidence:** [`RealtimeGateway`](../../apps/api/src/realtime/realtime.gateway.ts) authenticates and joins rooms once, at connection time.
 - **Impact:** deactivating a user, changing roles or changing the hierarchy takes effect on the next HTTP request, but an already-open socket keeps receiving events until it reconnects.
 - **Remedy:** disconnect the user's sockets (`server.in('user:<id>').disconnectSockets()`) when any of these change.
 
-### `ISSUE-10`: Account Management Is Incomplete
+### `ISSUE-10`: Account Management Is Partially Incomplete
 - **Severity:** High.
 - **Evidence / impact:**
   - No endpoint deactivates an account (`isActive` is enforced, but can only be changed in the database).
-  - No password change or reset. `POST /users` returns a one-time password, but the Team page does not display it, so accounts created from the UI cannot sign in until somebody resets the password in Supabase.
+  - No password change or reset. (`POST /users` returns a one-time password and the Team page now displays it with a copy button once upon creation.)
   - There is no sign-up page, and self-registration does not verify that the e-mail address belongs to the person registering it.
 
 ### `ISSUE-11`: Unbounded Data
@@ -94,23 +83,6 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 
 ## 3. Open Issues — Web App
 
-### `ISSUE-20`: Calls Ring but Carry No Sound or Picture
-- **Severity:** High.
-- **State (checked in Chrome, 2026-12-15):** ringing, accepting, declining, hanging up and releasing the microphone work. The connection itself never leaves the `new` state, so the screen says "In Call" but nothing is heard.
-- **Evidence:** [`CallProvider.tsx`](../../apps/web/src/components/CallProvider.tsx) — `onicecandidate` closes over `targetId` before it is set, so both sides drop their ICE candidates; both `<video>` elements are `hidden`; a second incoming call takes over the screen of a call in progress; the `/calls` API is never used, so there is no call history.
-
-### `ISSUE-21`: Live Map Starts Empty
-- **Severity:** High.
-- **Evidence:** [`map/page.tsx`](../../apps/web/src/app/map/page.tsx) requests `/users/team-locations`, which does not exist (the route is `/users/locations`), and swallows the `404`. That route also returns only each person's sharing status, not their coordinates. Fix the event handler at the same time: `location:sharing_changed` carries `locationSharingEnabled`, but the page reads `enabled`, so it would mark everyone who switches sharing *on* as disabled. The page also projects points into a plain box instead of drawing a map. On the dashboard, `/users/team` has no coordinates, so staff only appear after a live update, and the default centre is San Francisco.
-
-### `ISSUE-22`: Location Sharing Control Gets Out of Step
-- **Severity:** Medium.
-- **Evidence:** [`LocationSharingControl.tsx`](../../apps/web/src/components/LocationSharingControl.tsx) reads its initial state from the copy of the user saved at sign-in and does not resume tracking after a reload, so it can show "Live" while nothing is being sent (or the reverse). It is mounted two or three times per page, each with its own state.
-
-### `ISSUE-23`: Team Page
-- **Severity:** High.
-- **Evidence:** [`team/page.tsx`](../../apps/web/src/app/team/page.tsx) reads `role`, but the API returns `roles[]`. The "add user" form is therefore unreachable, every badge reads "Citizen", and typing a search that does not match a name throws and blanks the page. See also `ISSUE-10` for the one-time password.
-
 ### `ISSUE-24`: Status Menus Offer Changes the API Refuses
 - **Severity:** Low.
 - **Evidence:** the menus on the Issues and Tasks pages and in [`IssueDetailModal.tsx`](../../apps/web/src/components/IssueDetailModal.tsx) list fixed options rather than the legal next steps (`BR-ISSUE-02`). The refusal and its reason are shown, but the option should not be offered. The Issues page also shows "Assigned" for statuses that are missing from its menu.
@@ -118,10 +90,6 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 ### `ISSUE-25`: Report Page
 - **Severity:** Medium.
 - **Evidence:** [`report/page.tsx`](../../apps/web/src/app/report/page.tsx) requires GPS with no manual alternative (blocking desktop users and anyone who denies permission), keeps the old location for "Report Another Issue", and always says the issue was assigned even when no coordinator is available.
-
-### `ISSUE-26`: Dashboard Numbers Are Wrong
-- **Severity:** Medium.
-- **Evidence:** [`page.tsx`](../../apps/web/src/app/page.tsx) computes KPIs in the browser: "critical" counts `HIGH` and ignores `CRITICAL`, "open" includes `VERIFIED` and `REJECTED` issues as well as tasks, trends are a constant `0`, and every team member is shown as online. The correct figures are already available from `GET /issues/stats/dashboard`.
 
 ### `ISSUE-28`: Misleading or Dead UI
 - **Severity:** Low.
@@ -151,6 +119,13 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 | `ISSUE-02` | `prisma/seed.ts` incompatible with the schema | 2026-12-15 — replaced, together with `quick-seed.js` and `custom-seed.js`, by the guarded `prisma/dev-seed.js`. **Accounts they created may still exist: `OPS-02`.** |
 | `ISSUE-03` | Unused catch parameter in `realtime.gateway.ts` | 2026-12-15 — lint is clean (0 warnings) |
 | `ISSUE-27` | Task deadlines were stored shifted by the user's time-zone difference (the form sent a local time without a zone, and the server read it as its own) | 2026-12-15 — the form sends the exact moment. Tasks created earlier keep their shifted deadline. |
+| `ISSUE-05` | Attachments lived only on local disk and were lost on Render free-plan restarts | 2026-12-15 — added `SupabaseStorageService` and `RoutingStorageService` (auto-selected when `RENDER=true` without `UPLOAD_DIR`, or via `STORAGE_DRIVER=supabase` / `SUPABASE_STORAGE_BUCKET`). |
+| `ISSUE-08` | Users were signed out after ~1 hour (no refresh token) | 2026-12-15 — `/auth/login` and `/auth/register` return `refresh_token`/`expires_in`, added `POST /auth/refresh`, and web client renews tokens proactively and on `401`/socket `unauthorized`. |
+| `ISSUE-20` | Calls rang with no sound or picture and second calls hijacked active calls | 2026-12-15 — fixed stale `targetId` closure, queued early ICE candidates, unhid video elements, kept audio elements rendered, and auto-rejected second incoming calls while busy. |
+| `ISSUE-21` | Live Map started empty (`/users/team-locations` 404, missing coordinates, wrong sharing event key, plain CSS box) | 2026-12-15 — `GET /users/locations` now returns latest coordinates when sharing is on, fixed route/event field names, and replaced the CSS box with MapLibre GL + layer filters. |
+| `ISSUE-22` | Location sharing control fell out of step across reloads and mounted instances | 2026-12-15 — resumes GPS `watchPosition` on mount when enabled and syncs instances via window events. |
+| `ISSUE-23` | Team page could not add users (`role` vs `roles[]`), mislabelled badges, and crashed on search | 2026-12-15 — fixed `roles[]`/`designations[]` mapping, enabled user creation for `ADMIN`/`SUPERVISOR`, added role/designation selectors, and displayed the one-time `temporaryPassword`. |
+| `ISSUE-26` | Dashboard KPIs and operator online statuses were wrong | 2026-12-15 — aligned `GET /issues/stats/dashboard` open/completed/critical counts, wired dashboard KPIs to API stats, merged `/users/locations`, and removed hardcoded `"online"` / `"0"` values. |
 
 The security and correctness problems found by the December 2026 audit and fixed the same day are listed in [`CHANGELOG.md`](CHANGELOG.md) under 1.4.0.
 
@@ -160,6 +135,6 @@ The security and correctness problems found by the December 2026 audit and fixed
 
 | Feature ID | Description | Current State |
 | :--- | :--- | :--- |
-| `PLAN-01` | S3 / Cloudflare R2 storage adapter | `IStorageService` is in place and attachments are already served through signed URLs; the cloud driver is pending. |
+| `PLAN-01` | S3 / Cloudflare R2 storage adapter | `IStorageService` is backed by `RoutingStorageService` (`LocalStorageService` + `SupabaseStorageService`); S3/R2 driver remains optional for non-Supabase buckets. |
 | `PLAN-02` | Audit coverage | Services write `AuditLog` for issue creation, assignment, status, priority, deletion and escalation, and for user creation and role changes. Not covered: sign-ins, calls, location-sharing changes. There is no screen for reading the log. |
 | `PLAN-03` | Push notifications (Web Push / FCM) | Real-time notifications only reach open browser tabs. |

@@ -2,7 +2,9 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Inject,
   NotFoundException,
+  Optional,
   Param,
   ParseUUIDPipe,
   Query,
@@ -10,11 +12,13 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import * as path from 'node:path';
-import { getUploadDir } from '../common/env';
+import { getStorageDriver, getUploadDir } from '../common/env';
 import { AttachmentUrlService } from './attachment-url.service';
+import { STORAGE_SERVICE, type IStorageService } from './storage.interface';
 import { INLINE_CONTENT_TYPES } from './upload-validation';
 
 const SAFE_FILENAME = /^[A-Za-z0-9._-]{1,200}$/;
+const CLOUD_URL_TTL_SECONDS = 300;
 
 /**
  * Serves uploaded issue attachments. Replaces the old public static
@@ -23,7 +27,10 @@ const SAFE_FILENAME = /^[A-Za-z0-9._-]{1,200}$/;
  */
 @Controller('uploads')
 export class FilesController {
-  constructor(private readonly urls: AttachmentUrlService) {}
+  constructor(
+    private readonly urls: AttachmentUrlService,
+    @Optional() @Inject(STORAGE_SERVICE) private readonly storage?: IStorageService,
+  ) {}
 
   @Get('issues/:issueId/:filename')
   serve(
@@ -32,7 +39,7 @@ export class FilesController {
     @Query('exp') exp: string | undefined,
     @Query('sig') sig: string | undefined,
     @Res() res: Response,
-  ): void {
+  ): Promise<void> | void {
     if (!SAFE_FILENAME.test(filename) || filename.startsWith('.')) {
       throw new NotFoundException();
     }
@@ -40,14 +47,46 @@ export class FilesController {
       throw new ForbiddenException('This link is invalid or has expired');
     }
 
+    const ext = path.extname(filename).slice(1).toLowerCase();
+    const inlineType = INLINE_CONTENT_TYPES[ext];
+
+    if (getStorageDriver() === 'supabase' && this.storage?.getSignedReadUrl) {
+      return this.serveFromCloudOrDisk(issueId, filename, inlineType, res);
+    }
+
+    this.sendLocalFile(issueId, filename, inlineType, res);
+  }
+
+  private async serveFromCloudOrDisk(
+    issueId: string,
+    filename: string,
+    inlineType: string | undefined,
+    res: Response,
+  ): Promise<void> {
+    const signedUrl = await this.storage?.getSignedReadUrl?.(
+      `issues/${issueId}/${filename}`,
+      CLOUD_URL_TTL_SECONDS,
+      !inlineType,
+    );
+    if (signedUrl) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.redirect(302, signedUrl);
+      return;
+    }
+    this.sendLocalFile(issueId, filename, inlineType, res);
+  }
+
+  private sendLocalFile(
+    issueId: string,
+    filename: string,
+    inlineType: string | undefined,
+    res: Response,
+  ): void {
     const base = path.resolve(getUploadDir(), 'issues', issueId);
     const absolute = path.resolve(base, filename);
     if (!absolute.startsWith(base + path.sep)) {
       throw new NotFoundException();
     }
-
-    const ext = path.extname(filename).slice(1).toLowerCase();
-    const inlineType = INLINE_CONTENT_TYPES[ext];
 
     res.setHeader('Content-Type', inlineType ?? 'application/octet-stream');
     res.setHeader('X-Content-Type-Options', 'nosniff');

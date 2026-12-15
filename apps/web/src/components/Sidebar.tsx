@@ -17,7 +17,7 @@ import {
   Radio
 } from "lucide-react";
 import { useSocket } from "./SocketProvider";
-import { fetchAPI } from "@/lib/api";
+import { fetchAPI, clearStoredSession } from "@/lib/api";
 import { LocationSharingControl } from "./LocationSharingControl";
 
 export function Sidebar() {
@@ -88,8 +88,7 @@ export function Sidebar() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
+    clearStoredSession();
     window.location.reload();
   };
 

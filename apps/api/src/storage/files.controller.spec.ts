@@ -39,6 +39,7 @@ function fakeResponse() {
       headers[k.toLowerCase()] = v;
     }),
     sendFile: vi.fn((_abs: string, _opts: unknown, cb?: (err?: Error) => void) => cb?.()),
+    redirect: vi.fn(),
     status: vi.fn(() => res),
     json: vi.fn(),
   };
@@ -55,11 +56,11 @@ describe('FilesController', () => {
   const urls = new AttachmentUrlService();
   const controller = new FilesController(urls);
 
-  it('serves a file for a valid signed link, with hardening headers', () => {
+  it('serves a file for a valid signed link, with hardening headers', async () => {
     const { exp, sig } = signedQuery(urls, FILENAME);
     const { res, headers } = fakeResponse();
 
-    controller.serve(ISSUE_ID, FILENAME, exp, sig, res);
+    await controller.serve(ISSUE_ID, FILENAME, exp, sig, res);
 
     expect(res.sendFile).toHaveBeenCalledTimes(1);
     const [absolute, options] = res.sendFile.mock.calls[0];
@@ -97,24 +98,44 @@ describe('FilesController', () => {
     },
   );
 
-  it('forces legacy non-media files (e.g. an old .html upload) to download instead of rendering', () => {
+  it('forces legacy non-media files (e.g. an old .html upload) to download instead of rendering', async () => {
     const { exp, sig } = signedQuery(urls, 'legacy-page.html');
     const { res, headers } = fakeResponse();
 
-    controller.serve(ISSUE_ID, 'legacy-page.html', exp, sig, res);
+    await controller.serve(ISSUE_ID, 'legacy-page.html', exp, sig, res);
 
     expect(headers['content-type']).toBe('application/octet-stream');
     expect(headers['content-disposition']).toBe('attachment');
     expect(headers['content-security-policy']).toContain('sandbox');
   });
 
-  it('answers 404 JSON when the file is missing on disk (e.g. wiped by an ephemeral deploy)', () => {
+  it('answers 404 JSON when the file is missing on disk (e.g. wiped by an ephemeral deploy)', async () => {
     const { exp, sig } = signedQuery(urls, 'gone.jpg');
     const { res } = fakeResponse();
     res.sendFile.mockImplementation((_a: string, _o: unknown, cb: (e?: Error) => void) => cb(new Error('ENOENT')));
 
-    controller.serve(ISSUE_ID, 'gone.jpg', exp, sig, res);
+    await controller.serve(ISSUE_ID, 'gone.jpg', exp, sig, res);
 
     expect(res.status).toHaveBeenCalledWith(404);
+  });
+
+  it('redirects to a signed cloud URL when supabase storage is active', async () => {
+    process.env.STORAGE_DRIVER = 'supabase';
+    const storage = {
+      uploadFile: vi.fn(),
+      deleteFile: vi.fn(),
+      getSignedReadUrl: vi.fn().mockResolvedValue('https://example.supabase.co/storage/v1/object/sign/issue-attachments/x'),
+    };
+    const cloudController = new FilesController(urls, storage);
+    const { exp, sig } = signedQuery(urls, FILENAME);
+    const { res } = fakeResponse();
+
+    await cloudController.serve(ISSUE_ID, FILENAME, exp, sig, res);
+
+    expect(storage.getSignedReadUrl).toHaveBeenCalledWith(`issues/${ISSUE_ID}/${FILENAME}`, 300, false);
+    expect(res.redirect).toHaveBeenCalledWith(
+      302,
+      'https://example.supabase.co/storage/v1/object/sign/issue-attachments/x',
+    );
   });
 });

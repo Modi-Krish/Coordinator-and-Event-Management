@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { isUniqueViolation } from '../common/prisma-errors';
-import { SupabaseAdminService } from '../common/supabase-admin.service';
+import { SupabaseAdminService, type PasswordSession } from '../common/supabase-admin.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
@@ -56,18 +56,30 @@ export class AuthService {
 
   async login(dto: LoginDto) {
     const session = await this.supabase.signInWithPassword(dto.email, dto.password);
+    return this.buildSessionResponse(session, true);
+  }
 
+  async refresh(refreshToken: string) {
+    const session = await this.supabase.refreshSession(refreshToken);
+    return this.buildSessionResponse(session, false);
+  }
+
+  private async buildSessionResponse(session: PasswordSession, recordLogin: boolean) {
     const user = await this.prisma.user.findUnique({ where: { id: session.userId } });
     if (!user) throw new UnauthorizedException('User profile not found');
     if (!user.isActive) throw new UnauthorizedException('Account is deactivated');
 
-    // Best effort: a failed bookkeeping write must not block a valid sign-in.
-    await this.prisma.user
-      .update({ where: { id: user.id }, data: { lastLoginAt: new Date() } })
-      .catch((err: Error) => this.logger.warn(`Could not record last login: ${err.message}`));
+    if (recordLogin) {
+      // Best effort: a failed bookkeeping write must not block a valid sign-in.
+      await this.prisma.user
+        .update({ where: { id: user.id }, data: { lastLoginAt: new Date() } })
+        .catch((err: Error) => this.logger.warn(`Could not record last login: ${err.message}`));
+    }
 
     return {
       access_token: session.accessToken,
+      refresh_token: session.refreshToken,
+      expires_in: session.expiresIn,
       user: {
         id: user.id,
         email: user.email,

@@ -11,45 +11,44 @@ interface LocationSharingControlProps {
   className?: string;
 }
 
+const SHARING_SYNC_EVENT = "location-sharing:sync";
+
+function persistUserSharing(enabled: boolean) {
+  try {
+    const raw = localStorage.getItem("user");
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    localStorage.setItem("user", JSON.stringify({ ...parsed, locationSharingEnabled: enabled }));
+  } catch {}
+}
+
 export function LocationSharingControl({ className = "" }: LocationSharingControlProps) {
   const [isSharing, setIsSharing] = useState(false);
   const [locationStatus, setLocationStatus] = useState<LocationStatus>("IDLE");
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
   const watchIdRef = useRef<number | null>(null);
+  const socketRef = useRef<ReturnType<typeof useSocket>["socket"]>(null);
   const { socket } = useSocket();
 
-  // Load initial state from server
   useEffect(() => {
-    fetchAPI("/users/me/location-sharing")
-      .then(() => {}) // state loaded via user object
-      .catch(() => {});
-    
-    const userData = localStorage.getItem("user");
-    if (userData) {
-      try {
-        const user = JSON.parse(userData);
-        setIsSharing(user.locationSharingEnabled ?? false);
-        if (user.locationSharingEnabled) {
-          setLocationStatus("LIVE");
-        }
-      } catch {}
-    }
-  }, []);
+    socketRef.current = socket;
+  }, [socket]);
 
   const stopWatching = useCallback(() => {
-    if (watchIdRef.current !== null) {
+    if (watchIdRef.current !== null && typeof navigator !== "undefined" && navigator.geolocation) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
     }
     setLocationStatus("IDLE");
   }, []);
 
-  const startSharing = useCallback(async () => {
+  const beginWatch = useCallback((notifyServer: boolean) => {
+    if (watchIdRef.current !== null) return;
     setLocationStatus("REQUESTING");
     setError(null);
 
-    if (!navigator.geolocation) {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
       setError("Geolocation is not supported by your browser.");
       setLocationStatus("ERROR");
       return;
@@ -63,18 +62,22 @@ export function LocationSharingControl({ className = "" }: LocationSharingContro
 
     const success = (position: GeolocationPosition) => {
       const { latitude, longitude, accuracy } = position.coords;
+      const activeSocket = socketRef.current;
 
-      if (socket) {
-        socket.emit("location:update", { lat: latitude, lng: longitude, accuracy });
-        socket.emit("location:sharing_changed", { enabled: true });
+      if (activeSocket) {
+        activeSocket.emit("location:update", { lat: latitude, lng: longitude, accuracy });
+        activeSocket.emit("location:sharing_changed", { enabled: true });
       }
 
       setLastUpdate(new Date());
       setLocationStatus("LIVE");
       setIsSharing(true);
+      persistUserSharing(true);
+      window.dispatchEvent(new CustomEvent(SHARING_SYNC_EVENT, { detail: { enabled: true } }));
     };
 
     const fail = (err: GeolocationPositionError) => {
+      stopWatching();
       if (err.code === err.PERMISSION_DENIED) {
         setLocationStatus("PERMISSION_DENIED");
         setError("Location permission denied. Please allow location access in your browser settings.");
@@ -83,25 +86,61 @@ export function LocationSharingControl({ className = "" }: LocationSharingContro
         setError("Unable to retrieve your location. Please try again.");
       }
       setIsSharing(false);
-      // Update server state
+      persistUserSharing(false);
+      window.dispatchEvent(new CustomEvent(SHARING_SYNC_EVENT, { detail: { enabled: false } }));
       fetchAPI("/users/me/location-sharing", {
         method: "PATCH",
         body: JSON.stringify({ enabled: false }),
       }).catch(() => {});
     };
 
-    // Enable server-side sharing flag
-    await fetchAPI("/users/me/location-sharing", {
-      method: "PATCH",
-      body: JSON.stringify({ enabled: true }),
-    }).catch(() => {});
+    if (notifyServer) {
+      fetchAPI("/users/me/location-sharing", {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: true }),
+      }).catch(() => {});
+      persistUserSharing(true);
+      window.dispatchEvent(new CustomEvent(SHARING_SYNC_EVENT, { detail: { enabled: true } }));
+    }
 
     watchIdRef.current = navigator.geolocation.watchPosition(success, fail, options);
-  }, [socket]);
+  }, [stopWatching]);
+
+  // Resume GPS watching after reload if the user left sharing enabled, and keep
+  // multiple mounted LocationSharingControl instances in sync.
+  useEffect(() => {
+    const userData = localStorage.getItem("user");
+    if (userData) {
+      try {
+        const user = JSON.parse(userData);
+        if (user.locationSharingEnabled) {
+          setIsSharing(true);
+          beginWatch(false);
+        }
+      } catch {}
+    }
+
+    const handleSync = (e: Event) => {
+      const enabled = Boolean((e as CustomEvent<{ enabled?: boolean }>).detail?.enabled);
+      setIsSharing(enabled);
+      if (!enabled) {
+        stopWatching();
+      }
+    };
+
+    window.addEventListener(SHARING_SYNC_EVENT, handleSync);
+    return () => window.removeEventListener(SHARING_SYNC_EVENT, handleSync);
+  }, [beginWatch, stopWatching]);
+
+  const startSharing = useCallback(async () => {
+    beginWatch(true);
+  }, [beginWatch]);
 
   const stopSharing = useCallback(async () => {
     stopWatching();
     setIsSharing(false);
+    persistUserSharing(false);
+    window.dispatchEvent(new CustomEvent(SHARING_SYNC_EVENT, { detail: { enabled: false } }));
 
     // Disable server-side sharing flag
     await fetchAPI("/users/me/location-sharing", {
@@ -109,13 +148,13 @@ export function LocationSharingControl({ className = "" }: LocationSharingContro
       body: JSON.stringify({ enabled: false }),
     }).catch(() => {});
 
-    if (socket) {
-      socket.emit("location:sharing_changed", { enabled: false });
+    if (socketRef.current) {
+      socketRef.current.emit("location:sharing_changed", { enabled: false });
     }
 
     setLastUpdate(null);
     setError(null);
-  }, [stopWatching, socket]);
+  }, [stopWatching]);
 
   // Cleanup on unmount
   useEffect(() => {

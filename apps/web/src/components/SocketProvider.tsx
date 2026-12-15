@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { API_URL } from '@/lib/api';
+import { API_URL, AUTH_REFRESHED_EVENT, refreshSessionToken } from '@/lib/api';
 
 interface SocketContextType {
   socket: Socket | null;
@@ -36,16 +36,27 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
 
     socketInstance.on('connect', () => setIsConnected(true));
     socketInstance.on('disconnect', () => setIsConnected(false));
-    socketInstance.on('connect_error', (err) => {
+    socketInstance.on('connect_error', async (err) => {
       setIsConnected(false);
       // Socket.IO does not retry a connection the server's middleware refused.
       //  - "unavailable": the auth provider had a hiccup, so try again shortly.
-      //  - "unauthorized": the token is no longer valid; the next REST call
-      //    answers 401 and signs the user out, so there is nothing to retry.
+      //  - "unauthorized": try refreshing the session once before giving up.
       if (err.message === 'unavailable') {
         retryTimer = setTimeout(() => socketInstance.connect(), RETRY_WHEN_UNAVAILABLE_MS);
+      } else if (err.message === 'unauthorized') {
+        const renewed = await refreshSessionToken();
+        if (renewed) {
+          socketInstance.connect();
+        }
       }
     });
+
+    const handleTokenRefreshed = () => {
+      if (!socketInstance.connected) {
+        socketInstance.connect();
+      }
+    };
+    window.addEventListener(AUTH_REFRESHED_EVENT, handleTokenRefreshed);
 
     // Published on the next tick: setting state synchronously inside an effect
     // forces a cascading render (react-hooks/set-state-in-effect).
@@ -54,6 +65,7 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     return () => {
       clearTimeout(publishTimer);
       clearTimeout(retryTimer);
+      window.removeEventListener(AUTH_REFRESHED_EVENT, handleTokenRefreshed);
       socketInstance.disconnect();
     };
   }, []);

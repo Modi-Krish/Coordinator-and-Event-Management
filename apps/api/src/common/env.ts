@@ -14,7 +14,10 @@ type Env = NodeJS.ProcessEnv;
 const DEV_WEB_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000'];
 const DEFAULT_UPLOAD_MAX_BYTES = 15 * 1024 * 1024;
 const DEFAULT_UPLOAD_URL_TTL_SECONDS = 60 * 60;
+const DEFAULT_SUPABASE_STORAGE_BUCKET = 'issue-attachments';
 const MIN_SECRET_LENGTH = 32;
+
+export type StorageDriver = 'local' | 'supabase';
 
 /** Variables the API cannot run without. */
 export const REQUIRED_ENV = [
@@ -84,6 +87,23 @@ export function getUploadMaxBytes(env: Env = process.env): number {
 
 export function getUploadUrlTtlSeconds(env: Env = process.env): number {
   return positiveInt(env.UPLOAD_URL_TTL_SECONDS, DEFAULT_UPLOAD_URL_TTL_SECONDS);
+}
+
+/**
+ * Selects where uploaded attachments are stored. On Render's free plan
+ * (`RENDER=true` with no persistent `UPLOAD_DIR`), local disk is wiped on
+ * every restart, so Supabase Storage is used automatically unless overridden.
+ */
+export function getStorageDriver(env: Env = process.env): StorageDriver {
+  const explicit = env.STORAGE_DRIVER?.trim().toLowerCase();
+  if (explicit === 'local' || explicit === 'supabase') return explicit;
+  if (env.SUPABASE_STORAGE_BUCKET?.trim()) return 'supabase';
+  if (env.RENDER === 'true' && !env.UPLOAD_DIR?.trim()) return 'supabase';
+  return 'local';
+}
+
+export function getSupabaseStorageBucket(env: Env = process.env): string {
+  return env.SUPABASE_STORAGE_BUCKET?.trim() || DEFAULT_SUPABASE_STORAGE_BUCKET;
 }
 
 /**

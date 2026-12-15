@@ -52,6 +52,7 @@ function isTransient(error: AuthErrorLike | null | undefined): boolean {
 export class SupabaseAdminService {
   private readonly logger = new Logger(SupabaseAdminService.name);
   private adminClient?: SupabaseClient;
+  private readonly ensuredBuckets = new Set<string>();
 
   private requireUrl(): string {
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -131,6 +132,42 @@ export class SupabaseAdminService {
     };
   }
 
+  /**
+   * Exchanges a Supabase refresh token for a fresh access/refresh token pair
+   * on a throwaway client so no session state leaks across users.
+   */
+  async refreshSession(refreshToken: string): Promise<PasswordSession> {
+    const key =
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!key) {
+      this.logger.error('Neither NEXT_PUBLIC_SUPABASE_ANON_KEY nor SUPABASE_SERVICE_ROLE_KEY is set');
+      throw new ServiceUnavailableException('Authentication provider is not configured');
+    }
+    const client = createClient(this.requireUrl(), key, CLIENT_OPTIONS);
+
+    let result;
+    try {
+      result = await client.auth.refreshSession({ refresh_token: refreshToken });
+    } catch (err) {
+      this.logger.warn(`Session refresh failed unexpectedly: ${(err as Error).message}`);
+      throw new ServiceUnavailableException('Authentication service unavailable');
+    }
+    const { data, error } = result;
+    if (error || !data.session || !data.user) {
+      if (isTransient(error)) {
+        this.logger.warn(`Session refresh unavailable: ${error?.message}`);
+        throw new ServiceUnavailableException('Authentication service unavailable');
+      }
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+    return {
+      userId: data.user.id,
+      accessToken: data.session.access_token,
+      refreshToken: data.session.refresh_token,
+      expiresIn: data.session.expires_in,
+    };
+  }
+
   /** Creates an identity in Supabase Auth and returns its id. */
   async createUser(params: {
     email: string;
@@ -179,6 +216,84 @@ export class SupabaseAdminService {
       }
     } catch (err) {
       this.logger.error(`Could not roll back auth user ${id}: ${(err as Error).message}`);
+    }
+  }
+
+  private async ensurePrivateBucket(bucket: string): Promise<void> {
+    if (this.ensuredBuckets.has(bucket)) return;
+    try {
+      const { data, error } = await this.admin.storage.getBucket(bucket);
+      if (data) {
+        this.ensuredBuckets.add(bucket);
+        return;
+      }
+      if (error) {
+        const { error: createErr } = await this.admin.storage.createBucket(bucket, {
+          public: false,
+        });
+        if (createErr && !/already exists/i.test(createErr.message)) {
+          this.logger.error(`Could not create storage bucket "${bucket}": ${createErr.message}`);
+          throw new ServiceUnavailableException('Attachment storage unavailable');
+        }
+        this.ensuredBuckets.add(bucket);
+      }
+    } catch (err) {
+      if (err instanceof ServiceUnavailableException) throw err;
+      this.logger.error(`Storage bucket check failed: ${(err as Error).message}`);
+      throw new ServiceUnavailableException('Attachment storage unavailable');
+    }
+  }
+
+  async uploadToStorage(
+    bucket: string,
+    objectPath: string,
+    buffer: Buffer,
+    contentType: string,
+  ): Promise<void> {
+    await this.ensurePrivateBucket(bucket);
+    try {
+      const { error } = await this.admin.storage
+        .from(bucket)
+        .upload(objectPath, buffer, { contentType, upsert: false });
+      if (error) {
+        this.logger.error(`Storage upload failed for ${objectPath}: ${error.message}`);
+        throw new ServiceUnavailableException('Attachment storage unavailable');
+      }
+    } catch (err) {
+      if (err instanceof ServiceUnavailableException) throw err;
+      this.logger.error(`Storage upload threw for ${objectPath}: ${(err as Error).message}`);
+      throw new ServiceUnavailableException('Attachment storage unavailable');
+    }
+  }
+
+  async deleteFromStorage(bucket: string, objectPath: string): Promise<void> {
+    try {
+      const { error } = await this.admin.storage.from(bucket).remove([objectPath]);
+      if (error) {
+        this.logger.warn(`Storage delete failed for ${objectPath}: ${error.message}`);
+      }
+    } catch (err) {
+      this.logger.warn(`Storage delete threw for ${objectPath}: ${(err as Error).message}`);
+    }
+  }
+
+  async createSignedStorageUrl(
+    bucket: string,
+    objectPath: string,
+    expiresInSeconds: number,
+    download = false,
+  ): Promise<string | null> {
+    try {
+      const { data, error } = await this.admin.storage
+        .from(bucket)
+        .createSignedUrl(objectPath, expiresInSeconds, download ? { download: true } : undefined);
+      if (error || !data?.signedUrl) {
+        return null;
+      }
+      return data.signedUrl;
+    } catch (err) {
+      this.logger.warn(`Signed storage URL failed for ${objectPath}: ${(err as Error).message}`);
+      return null;
     }
   }
 }

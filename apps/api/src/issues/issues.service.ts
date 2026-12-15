@@ -716,12 +716,23 @@ export class IssuesService {
     const issueWhere = scope({ type: IssueType.ISSUE });
     const taskWhere = scope({ type: IssueType.TASK });
 
+    const openStatuses = [
+      IssueStatus.REPORTED,
+      IssueStatus.RECEIVED,
+      IssueStatus.ASSIGNED,
+      IssueStatus.ACCEPTED,
+      IssueStatus.IN_PROGRESS,
+      IssueStatus.ESCALATED,
+    ];
+    const completedStatuses = [IssueStatus.RESOLVED, IssueStatus.VERIFIED, IssueStatus.CLOSED];
+
     const [
       totalIssues,
       openIssues,
       inProgressIssues,
       resolvedIssues,
       escalatedIssues,
+      criticalIssues,
       unassignedIssues,
       totalTasks,
       pendingTasks,
@@ -730,20 +741,32 @@ export class IssuesService {
       overdueTasks,
     ] = await Promise.all([
       this.prisma.issue.count({ where: issueWhere }),
-      this.prisma.issue.count({ where: { ...issueWhere, status: IssueStatus.REPORTED } }),
-      this.prisma.issue.count({ where: { ...issueWhere, status: IssueStatus.IN_PROGRESS } }),
-      this.prisma.issue.count({ where: { ...issueWhere, status: IssueStatus.RESOLVED } }),
+      this.prisma.issue.count({ where: { ...issueWhere, status: { in: openStatuses } } }),
+      this.prisma.issue.count({
+        where: { ...issueWhere, status: { in: [IssueStatus.ACCEPTED, IssueStatus.IN_PROGRESS] } },
+      }),
+      this.prisma.issue.count({ where: { ...issueWhere, status: { in: completedStatuses } } }),
       this.prisma.issue.count({ where: { ...issueWhere, status: IssueStatus.ESCALATED } }),
+      this.prisma.issue.count({
+        where: { ...issueWhere, priority: Priority.CRITICAL, status: { in: openStatuses } },
+      }),
       this.prisma.issue.count({ where: { ...issueWhere, assignedToId: null } }),
       this.prisma.issue.count({ where: taskWhere }),
-      this.prisma.issue.count({ where: { ...taskWhere, status: IssueStatus.ASSIGNED } }),
-      this.prisma.issue.count({ where: { ...taskWhere, status: IssueStatus.IN_PROGRESS } }),
-      this.prisma.issue.count({ where: { ...taskWhere, status: IssueStatus.RESOLVED } }),
+      this.prisma.issue.count({
+        where: {
+          ...taskWhere,
+          status: { in: [IssueStatus.REPORTED, IssueStatus.RECEIVED, IssueStatus.ASSIGNED] },
+        },
+      }),
+      this.prisma.issue.count({
+        where: { ...taskWhere, status: { in: [IssueStatus.ACCEPTED, IssueStatus.IN_PROGRESS] } },
+      }),
+      this.prisma.issue.count({ where: { ...taskWhere, status: { in: completedStatuses } } }),
       this.prisma.issue.count({
         where: {
           ...taskWhere,
           deadline: { lt: new Date() },
-          status: { notIn: [IssueStatus.RESOLVED, IssueStatus.CLOSED, IssueStatus.VERIFIED] },
+          status: { notIn: completedStatuses },
         },
       }),
     ]);
@@ -755,6 +778,7 @@ export class IssuesService {
         inProgress: inProgressIssues,
         resolved: resolvedIssues,
         escalated: escalatedIssues,
+        critical: criticalIssues,
         unassigned: unassignedIssues,
       },
       tasks: {

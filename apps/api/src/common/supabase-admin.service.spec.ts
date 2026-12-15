@@ -16,6 +16,7 @@ function fakeClient() {
     auth: {
       getUser: vi.fn(),
       signInWithPassword: vi.fn(),
+      refreshSession: vi.fn(),
       admin: { createUser: vi.fn(), deleteUser: vi.fn() },
     },
   };
@@ -119,6 +120,34 @@ describe('SupabaseAdminService', () => {
     it('503 when the provider is down', async () => {
       client.auth.signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: { name: 'AuthRetryableFetchError', status: 0, message: 'x' } });
       await expect(service.signInWithPassword('a@b.co', 'pw')).rejects.toThrow(ServiceUnavailableException);
+    });
+  });
+
+  describe('refreshSession', () => {
+    it('exchanges a refresh token on a throwaway client', async () => {
+      client.auth.refreshSession.mockResolvedValue({
+        data: { user: { id: 'u1' }, session: { access_token: 'at2', refresh_token: 'rt2', expires_in: 3600 } },
+        error: null,
+      });
+      const session = await service.refreshSession('rt1');
+      expect(session).toEqual({ userId: 'u1', accessToken: 'at2', refreshToken: 'rt2', expiresIn: 3600 });
+      expect(client.auth.refreshSession).toHaveBeenCalledWith({ refresh_token: 'rt1' });
+    });
+
+    it('401 when the refresh token is invalid or expired', async () => {
+      client.auth.refreshSession.mockResolvedValue({
+        data: { user: null, session: null },
+        error: { name: 'AuthApiError', status: 400, message: 'Invalid Refresh Token' },
+      });
+      await expect(service.refreshSession('bad-rt')).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('503 when the provider is down', async () => {
+      client.auth.refreshSession.mockResolvedValue({
+        data: { user: null, session: null },
+        error: { name: 'AuthRetryableFetchError', status: 0, message: 'network' },
+      });
+      await expect(service.refreshSession('rt1')).rejects.toThrow(ServiceUnavailableException);
     });
   });
 

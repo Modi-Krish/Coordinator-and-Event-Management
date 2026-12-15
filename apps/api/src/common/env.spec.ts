@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import * as path from 'node:path';
 import {
   checkEnvironment,
+  getStorageDriver,
+  getSupabaseStorageBucket,
   getTrustProxyHops,
   getUploadDir,
   getUploadMaxBytes,
@@ -192,5 +194,15 @@ describe('upload settings', () => {
 
   it('falls back to an uploads folder when UPLOAD_DIR is unset', () => {
     expect(getUploadDir({} as NodeJS.ProcessEnv).endsWith('uploads')).toBe(true);
+  });
+
+  it('selects supabase storage on Render unless UPLOAD_DIR or STORAGE_DRIVER=local is set', () => {
+    expect(getStorageDriver({} as NodeJS.ProcessEnv)).toBe('local');
+    expect(getStorageDriver({ RENDER: 'true' } as NodeJS.ProcessEnv)).toBe('supabase');
+    expect(getStorageDriver({ RENDER: 'true', UPLOAD_DIR: '/var/data/uploads' } as NodeJS.ProcessEnv)).toBe('local');
+    expect(getStorageDriver({ RENDER: 'true', STORAGE_DRIVER: 'local' } as NodeJS.ProcessEnv)).toBe('local');
+    expect(getStorageDriver({ SUPABASE_STORAGE_BUCKET: 'custom-bucket' } as NodeJS.ProcessEnv)).toBe('supabase');
+    expect(getSupabaseStorageBucket({} as NodeJS.ProcessEnv)).toBe('issue-attachments');
+    expect(getSupabaseStorageBucket({ SUPABASE_STORAGE_BUCKET: 'my-bucket' } as NodeJS.ProcessEnv)).toBe('my-bucket');
   });
 });

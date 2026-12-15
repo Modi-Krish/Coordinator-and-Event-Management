@@ -100,6 +100,29 @@ describe('UsersService - Location Sharing & Team Visibility', () => {
       const list = await service.getTeamLocations(supervisor);
       expect(list[0].locationStatus).toBe('STALE');
     });
+
+    it('includes latest coordinates only when location sharing is enabled', async () => {
+      mockPrisma.user.findMany.mockResolvedValue([
+        {
+          id: 'u-live',
+          name: 'Live Coord',
+          locationSharingEnabled: true,
+          lastLocationAt: new Date(),
+          locationHistory: [{ latitude: 12.97, longitude: 77.59, accuracy: 15 }],
+        },
+        {
+          id: 'u-off',
+          name: 'Off Coord',
+          locationSharingEnabled: false,
+          lastLocationAt: new Date(),
+          locationHistory: [{ latitude: 12.97, longitude: 77.59, accuracy: 15 }],
+        },
+      ]);
+
+      const list = await service.getTeamLocations(supervisor);
+      expect(list[0]).toMatchObject({ lat: 12.97, lng: 77.59, accuracy: 15 });
+      expect(list[1]).toMatchObject({ lat: null, lng: null, accuracy: null });
+    });
   });
 
   describe('getUserLastLocation', () => {

@@ -4,6 +4,16 @@ This document tracks updates and modifications to the persistent engineering kno
 
 ---
 
+## [v1.4.1] — 2026-12-15
+### Operational & UI Bugfixes (Calls, Live Map, Team, Dashboard, Refresh Tokens, Render Storage)
+- **Trigger:** User report of six remaining broken behaviors (`ISSUE-20`, `ISSUE-21`, `ISSUE-23`, `ISSUE-26`, `ISSUE-08`, `ISSUE-05`).
+- **Documents Updated:**
+  - `KNOWN_ISSUES.md`: Moved `ISSUE-05`, `ISSUE-08`, `ISSUE-20`, `ISSUE-21`, `ISSUE-22`, `ISSUE-23`, and `ISSUE-26` to Resolved; updated `ISSUE-10` and `PLAN-01`.
+  - `CURRENT_STATE.md`: Updated test count (492/492 in 21 files), build/lint status, capability statuses, and remaining actions.
+  - `API_REFERENCE.md`: Documented `POST /auth/refresh`, session response fields, `GET /users/locations` coordinates, `GET /issues/stats/dashboard` counts, and Supabase Storage signed redirects.
+  - `FILE_OWNERSHIP_MAP.md`: Added `supabase-storage.service.ts`, `routing-storage.service.ts`, and updated `map/page.tsx` and `team/page.tsx` descriptions.
+  - `CHANGELOG.md` and `CONTEXT_CHANGELOG.md`: Logged `1.4.1` changes and documentation sync.
+
 ## [v1.4.0] — 2026-12-15
 ### Security and Correctness Hardening, and a Review of Every Document Against the Code
 - **Trigger:** User request for a complete project audit, and approval of the first (critical) stage of the resulting plan.

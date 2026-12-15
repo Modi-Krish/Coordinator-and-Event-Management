@@ -15,8 +15,8 @@ This document maps engineering responsibilities directly to the implementing sou
 | **Database Connection & Client** | [`src/prisma/prisma.service.ts`](../../apps/api/src/prisma/prisma.service.ts) | PrismaClient lifecycle hooks (`$connect`, `$disconnect`) |
 | **Database Schema & Models** | [`prisma/schema.prisma`](../../apps/api/prisma/schema.prisma) | PostgreSQL definitions, relationships, enums |
 | **Authentication & Registration** | [`src/auth/auth.service.ts`](../../apps/api/src/auth/auth.service.ts) | Supabase GoTrue Auth registration & login |
-| **Auth Routing & Endpoints** | [`src/auth/auth.controller.ts`](../../apps/api/src/auth/auth.controller.ts) | `POST /auth/register`, `POST /auth/login` |
-| **Supabase Access** | [`src/common/supabase-admin.service.ts`](../../apps/api/src/common/supabase-admin.service.ts) | The only Supabase client: token check, sign-in, creating and removing identities |
+| **Auth Routing & Endpoints** | [`src/auth/auth.controller.ts`](../../apps/api/src/auth/auth.controller.ts) | `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh` |
+| **Supabase Access** | [`src/common/supabase-admin.service.ts`](../../apps/api/src/common/supabase-admin.service.ts) | The only Supabase client: token check, sign-in, session refresh, creating/removing identities, private storage bucket operations |
 | **Auth & RBAC Guards** | [`src/auth/guards/jwt-auth.guard.ts`](../../apps/api/src/auth/guards/jwt-auth.guard.ts) | Token check, profile and `isActive`; `@Roles()` in [`roles.guard.ts`](../../apps/api/src/auth/guards/roles.guard.ts) |
 | **Permission Rules** | [`src/auth/authorization.service.ts`](../../apps/api/src/auth/authorization.service.ts) | Who may see, update, assign, locate and call whom |
 | **Request Validation** | `src/**/dto/*.dto.ts` | One class per request body or query |
@@ -32,7 +32,7 @@ This document maps engineering responsibilities directly to the implementing sou
 | **User HTTP Endpoints** | [`src/users/users.controller.ts`](../../apps/api/src/users/users.controller.ts) | `GET /users/team`, `/hierarchy`, `/locations`, `/:id/location`; `POST /users`; `PATCH /users/me/location-sharing`, `/:id/roles` |
 | **Call State Tracking** | [`src/calls/calls.service.ts`](../../apps/api/src/calls/calls.service.ts) | Initiating calls, updating status, call logs (the web app does not use these endpoints yet) |
 | **Notifications Service** | [`src/notifications/notifications.service.ts`](../../apps/api/src/notifications/notifications.service.ts) | Notification persistence & WebSocket emission |
-| **File Storage Service** | [`src/storage/local-storage.service.ts`](../../apps/api/src/storage/local-storage.service.ts) | Saves and deletes files under `UPLOAD_DIR` |
+| **File Storage Service** | [`src/storage/routing-storage.service.ts`](../../apps/api/src/storage/routing-storage.service.ts), [`local-storage.service.ts`](../../apps/api/src/storage/local-storage.service.ts), [`supabase-storage.service.ts`](../../apps/api/src/storage/supabase-storage.service.ts) | Routes uploads/deletes/signed reads between local disk (`UPLOAD_DIR`) and private Supabase Storage (`SUPABASE_STORAGE_BUCKET`, auto-enabled on Render) |
 | **Upload Checks** | [`src/storage/upload-validation.ts`](../../apps/api/src/storage/upload-validation.ts) | Size limit; recognises allowed files by their content |
 | **Signed Attachment Links** | [`src/storage/attachment-url.service.ts`](../../apps/api/src/storage/attachment-url.service.ts) | Creates and checks expiring links; [`files.controller.ts`](../../apps/api/src/storage/files.controller.ts) serves `GET /uploads/…` |
 | **Development Seed** | [`prisma/dev-seed.js`](../../apps/api/prisma/dev-seed.js) | Example organisation with random passwords; refuses to run in production |
@@ -47,8 +47,8 @@ This document maps engineering responsibilities directly to the implementing sou
 | **Issues Dashboard (`type=ISSUE`)**| [`src/app/issues/page.tsx`](../../apps/web/src/app/issues/page.tsx) | Card list, search, status progress, deletion |
 | **Tasks Dashboard (`type=TASK`)** | [`src/app/tasks/page.tsx`](../../apps/web/src/app/tasks/page.tsx) | Card list, search, status progress, task execution |
 | **Incident Reporting Form** | [`src/app/report/page.tsx`](../../apps/web/src/app/report/page.tsx) | HTML5 Geolocation capture, title/description, photo upload |
-| **Live Interactive GIS Map** | [`src/app/map/page.tsx`](../../apps/web/src/app/map/page.tsx) | Issue and staff positions in a plain box, not a map yet (`ISSUE-21`) |
-| **Team Directory & Hierarchy** | [`src/app/team/page.tsx`](../../apps/web/src/app/team/page.tsx) | Staff directory, call buttons, user addition modal (unreachable, `ISSUE-23`) |
+| **Live Interactive GIS Map** | [`src/app/map/page.tsx`](../../apps/web/src/app/map/page.tsx) | MapLibre GL map displaying live/stale staff positions from `/users/locations` and open issues with layer filters |
+| **Team Directory & Hierarchy** | [`src/app/team/page.tsx`](../../apps/web/src/app/team/page.tsx) | Staff directory, role/search filtering, call buttons, user creation modal (`ADMIN`/`SUPERVISOR`) with one-time password display |
 | **WebRTC Communications Panel**| [`src/app/calls/page.tsx`](../../apps/web/src/app/calls/page.tsx) | Contact search, call dialer (no call history yet) |
 | **Glassmorphism Landing Page** | [`src/app/landing/page.tsx`](../../apps/web/src/app/landing/page.tsx) | Showcase landing page with glassmorphism components |
 | **Global Layout & Providers** | [`src/app/layout.tsx`](../../apps/web/src/app/layout.tsx) | AuthProvider, SocketProvider, CallProvider, Sidebar |

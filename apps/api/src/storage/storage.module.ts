@@ -2,14 +2,18 @@ import { Module } from '@nestjs/common';
 import { AttachmentUrlService } from './attachment-url.service';
 import { FilesController } from './files.controller';
 import { LocalStorageService } from './local-storage.service';
+import { RoutingStorageService } from './routing-storage.service';
 import { STORAGE_SERVICE } from './storage.interface';
+import { SupabaseStorageService } from './supabase-storage.service';
 
 @Module({
   controllers: [FilesController],
   providers: [
+    LocalStorageService,
+    SupabaseStorageService,
     {
       provide: STORAGE_SERVICE,
-      useClass: LocalStorageService, // swap for an S3/R2 adapter behind IStorageService when moving off local disk
+      useClass: RoutingStorageService,
     },
     AttachmentUrlService,
   ],

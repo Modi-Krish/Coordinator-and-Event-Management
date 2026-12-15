@@ -1,14 +1,14 @@
 # Current Repository State
 
 **Verification Date:** December 15, 2026  
-**Git Branch:** `main`, commit `5909c5a` plus the 1.4.0 changes  
-**Latest Verification:** 484 passing tests (Vitest), 0 lint findings (Oxlint), API and web production builds passing.
+**Git Branch:** `main`, commit `5909c5a` plus the 1.4.1 changes  
+**Latest Verification:** 492 passing tests (Vitest, 21 files), 0 lint findings (Oxlint), API and web production builds passing.
 
 ---
 
 ## 1. Operational Status
 
-- **Automated Tests:** `npm run test -w apps/api` passes 484/484 tests in 20 files. They use fakes for the database and Supabase, so they need no settings.
+- **Automated Tests:** `npm run test -w apps/api` passes 492/492 tests in 21 files. They use fakes for the database and Supabase, so they need no settings.
 - **Linter Status:** `npm run lint -w apps/api` reports nothing. The web app's own lint still reports 74 older errors (77 before 1.4.0), mostly `any` types.
 - **Builds:** both production builds pass. The API also builds and starts in a clean copy with Render's commands on Node.js 22.12, 24.21 and 26.
 - **One-off checks of 1.4.0** (the scripts are not in the repository):
@@ -28,24 +28,24 @@
 
 | Capability | Status | Notes |
 | :--- | :--- | :--- |
-| **Sign-in** | Working | Supabase checks the token on every request; a deactivated account is refused at once. Users are signed out after about an hour (`ISSUE-08`). |
-| **Accounts** | Partial | The API can register, create and re-role users. There is no sign-up page, password reset or deactivation (`ISSUE-10`). |
+| **Sign-in** | Working | Supabase checks the token on every request; deactivated accounts are refused at once. `POST /auth/refresh` and automatic client renewal keep sessions active past 1 hour. |
+| **Accounts** | Partial | The API can register, create and re-role users, and the Team page displays the one-time password on creation. There is no sign-up page, password reset or deactivation (`ISSUE-10`). |
 | **Who Sees Which Issue** | Working | One rule for lists, details, files, statistics and live events (`BR-ISSUE-03`). |
 | **Status Rules & Verification Gate** | Working | Only legal steps, only by the right person (`BR-ISSUE-02`). The menus can still offer a step the API refuses (`ISSUE-24`). |
 | **Round-Robin Assignment** | Working | Stays even when many reports arrive at once (`BR-ISSUE-01`). |
 | **Assignment Rules for Issues and Tasks** | Working | Six designations, limited to direct reports below supervisor level (`BR-ISSUE-06`). |
 | **Escalation of Overdue Work** | Working | Issues after 2 hours, tasks after their deadline (`BR-ESCALATE-01`, `BR-ESCALATE-02`). |
-| **Photos and Videos** | Working | Checked by content, private, opened through links that expire (`BR-ISSUE-09`). Render's free plan deletes the files on every restart (`ISSUE-05`). |
-| **Live Updates** | Working | Sent only to the people who may see the issue (`BR-COMMS-03`). Nothing is reloaded after a lost connection (`ISSUE-31`). |
+| **Photos and Videos** | Working | Checked by content, private, opened through expiring signed links (`BR-ISSUE-09`). `RoutingStorageService` automatically uses private Supabase Storage on Render (`RENDER=true` without `UPLOAD_DIR`) so uploads survive restarts. |
+| **Live Updates** | Working | Sent only to the people who may see the issue (`BR-COMMS-03`). Dashboard and Live Map reload on reconnect (`ISSUE-31` remains for `/issues` and `/tasks`). |
 | **Notifications** | Working | In open browser tabs only (`PLAN-03`). |
 | **Issue Detail Window** | Working | Status steps, photos with full-screen view, proof upload, history. |
 | **Responsive Layout** | Working | Tables on desktop, cards on mobile, 320–2560 px. |
-| **Location Sharing** | Partial | The API stores and relays positions correctly. The on-screen control can show the wrong state (`ISSUE-22`). |
-| **Dashboard Map** | Partial | Issues appear; staff only after they send a new position (`ISSUE-21`). |
-| **Live Map Page** | Not working for staff positions | Asks for an address that does not exist, and is not a real map (`ISSUE-21`). |
-| **Calls** | Partial | Ringing, answering and hanging up work. No sound or picture (`ISSUE-20`), no call history. |
-| **Team Page** | Partial | The list works. Adding a user is unreachable, and some searches blank the page (`ISSUE-23`). |
-| **Dashboard Figures** | Wrong | Calculated in the browser with the wrong rules; the API already has the right numbers (`ISSUE-26`). |
+| **Location Sharing** | Working | API stores and relays positions; `LocationSharingControl` resumes GPS watching after reloads and keeps mounted controls in sync. |
+| **Dashboard Map** | Working | Shows open issues and staff loaded from `/users/locations` plus live socket updates. |
+| **Live Map Page** | Working | Uses MapLibre GL, fetches `/users/locations` with coordinates, handles `locationSharingEnabled`, and includes layer filters. |
+| **Calls** | Working (STUN) | Ringing, audio, video, mute/camera toggles, and busy rejection work over WebRTC (`ISSUE-04`: TURN relay still needed for restrictive NATs; `/calls` REST history not wired in UI yet). |
+| **Team Page** | Working | Displays roles and designations, supports search and role filtering, lets `ADMIN`/`SUPERVISOR` add users, and displays the one-time `temporaryPassword`. |
+| **Dashboard Figures** | Working | Uses `GET /issues/stats/dashboard` for open/in-progress/resolved/critical/escalated counts and `/users/locations` for live operator statuses. |
 | **API Protection** | Working | Input checks, rate limits, security headers, allowed web origins, settings checked at startup, health endpoints. |
 | **Audit Log** | Working | For issue and account changes; there is no screen to read it (`PLAN-02`). |
 
@@ -57,15 +57,14 @@ Details are in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 
 1. **Leaked credentials, to be replaced now:** the Supabase keys and the database password are in the git history (`OPS-01`).
 2. **Owner actions before deploying:** find out whether accounts with the old shared passwords exist on production (`OPS-02`), set `WEB_ORIGIN` on the API host (`OPS-03`).
-3. **High-severity issues:** lost attachments on Render (`ISSUE-05`), no migrations or indexes (`ISSUE-06`), a Supabase call on every request (`ISSUE-07`), incomplete account management (`ISSUE-10`), the dangerous old e2e suite (`ISSUE-13`), calls without sound (`ISSUE-20`), the live map (`ISSUE-21`), the team page (`ISSUE-23`).
+3. **High-severity issues:** no migrations or indexes (`ISSUE-06`), a Supabase call on every request (`ISSUE-07`), incomplete account management (`ISSUE-10`), the dangerous old e2e suite (`ISSUE-13`).
 
 ---
 
 ## 4. Next Recommended Actions
 
-1. Keep users signed in (refresh token) and check tokens locally instead of asking Supabase each time (`ISSUE-07`, `ISSUE-08`).
+1. Check tokens locally instead of asking Supabase each time (`ISSUE-07`).
 2. Add database migrations, indexes and delete rules, then pagination (`ISSUE-06`, `ISSUE-11`).
-3. Repair calls, the live map, location sharing, the team page and the dashboard figures (`ISSUE-20` to `ISSUE-23`, `ISSUE-26`).
-4. Add account management: sign-up, password reset, deactivation (`ISSUE-10`).
-5. Store attachments in S3 or R2 (`ISSUE-05`, `PLAN-01`).
-6. Replace the old e2e suite with database and browser tests that run in CI (`ISSUE-13`, `ISSUE-30`).
+3. Add account management: sign-up, password reset, deactivation (`ISSUE-10`).
+4. Add a managed TURN relay for calls on restrictive NATs (`ISSUE-04`).
+5. Replace the old e2e suite with database and browser tests that run in CI (`ISSUE-13`, `ISSUE-30`).

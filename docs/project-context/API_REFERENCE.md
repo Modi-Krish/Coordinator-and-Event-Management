@@ -58,16 +58,21 @@ CORS allow-list from `WEB_ORIGIN` (never `*`; methods `GET, POST, PATCH, DELETE,
 - **Purpose:** self-registration. Always creates a `CITIZEN` with the `STUDENT` designation; the Supabase identity and the profile row are created as one unit (rolled back together).
 - **Auth:** public · **Rate limit:** 5/min.
 - **Body:** `{ "email": string(email, ≤254), "password": string(8–72), "name": string(1–100) }` — e-mail is trimmed and lower-cased. Any other property (e.g. `roles`) is ignored.
-- **Response `201`:** `{ "access_token": "ey…", "user": { "id", "email", "name", "roles": ["CITIZEN"], "designations": ["STUDENT"], "locationSharingEnabled": false } }`
+- **Response `201`:** `{ "access_token": "ey…", "refresh_token": "…", "expires_in": 3600, "user": { "id", "email", "name", "roles": ["CITIZEN"], "designations": ["STUDENT"], "locationSharingEnabled": false } }`
 - **Errors:** `400` validation / weak password · `409 Email already registered` · `429` · `503`.
 
 #### `POST /auth/login`
 - **Purpose:** password sign-in through Supabase. No password is ever checked locally.
 - **Auth:** public · **Rate limit:** 10/min.
 - **Body:** `{ "email": string, "password": string(1–128) }` (no strength policy, so older accounts can still sign in).
-- **Response `201`** (Nest's default for `POST`; the old docs said `200`): same shape as register. `lastLoginAt` is recorded on a best-effort basis.
+- **Response `201`** (Nest's default for `POST`; the old docs said `200`): same shape as register (`access_token`, `refresh_token`, `expires_in`, `user`). `lastLoginAt` is recorded on a best-effort basis.
 - **Errors:** `401 Invalid email or password` (unknown e-mail, wrong password and unconfirmed e-mail look identical) · `401 User profile not found` · `401 Account is deactivated` · `400` · `429` · `503`.
-- **Note:** only `access_token` is returned (no refresh token); when it expires (≈1 h) the web client signs the user out. Refresh-token support is a planned follow-up (see `KNOWN_ISSUES.md`).
+
+#### `POST /auth/refresh`
+- **Purpose:** exchange a Supabase `refresh_token` for a new `access_token`, `refresh_token`, `expires_in`, and current DB `user` profile.
+- **Auth:** public · **Rate limit:** 20/min.
+- **Body:** `{ "refresh_token": string(1–512) }`.
+- **Errors:** `401 Invalid or expired refresh token` · `401 User profile not found` · `401 Account is deactivated` · `400` · `429` · `503`.
 
 ---
 
@@ -97,7 +102,7 @@ An *issue payload* is the Prisma issue with `reportedBy` / `assignedTo` (`{ id, 
 
 #### `GET /issues/stats/dashboard`
 - **Purpose:** counters computed under the same visibility rule.
-- **Response `200`:** `{ "issues": { total, open, inProgress, resolved, escalated, unassigned }, "tasks": { total, pending, inProgress, completed, overdue } }`. (The web dashboard still computes its own KPIs client-side — see `KNOWN_ISSUES.md`.)
+- **Response `200`:** `{ "issues": { total, open, inProgress, resolved, escalated, critical, unassigned }, "tasks": { total, pending, inProgress, completed, overdue } }`.
 
 #### `GET /issues/:id` · `GET /issues/:id/history`
 - Issue detail with timeline / the raw status history (`[{ oldStatus, newStatus, remarks, changedBy, previousAssigneeId, newAssigneeId, assignmentMethod, createdAt }]`, oldest first). `404` when not visible.
@@ -135,7 +140,7 @@ An *issue payload* is the Prisma issue with `reportedBy` / `assignedTo` (`{ id, 
 
 #### `GET /uploads/issues/:issueId/:filename?exp=<unix>&sig=<hex>`
 - **Not a public directory any more.** The URL only works with the `exp`/`sig` pair that the API put into `fileUrl` when an authorised user fetched the issue (HMAC-SHA-256, default lifetime 1 h = `UPLOAD_URL_TTL_SECONDS`). Re-fetch the issue to get a fresh link.
-- **Responses:** `200` file (supports `Range`; `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, max-age=300`; images/video inline, anything else forced to download) · `403 This link is invalid or has expired` · `404` unsafe file name / missing file / `400` malformed `issueId`.
+- **Responses:** `200` file from local disk (supports `Range`; `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, max-age=300`; images/video inline, anything else forced to download) or `302` redirect to a 5-minute signed Supabase Storage URL when `supabase` storage is active (`RENDER=true` without `UPLOAD_DIR`, or `STORAGE_DRIVER=supabase`) · `403 This link is invalid or has expired` · `404` unsafe file name / missing file / `400` malformed `issueId`.
 - No bearer token is needed (the signature is the credential), so `<img>`/`<video>` tags work.
 
 ---
@@ -158,7 +163,7 @@ An *issue payload* is the Prisma issue with `reportedBy` / `assignedTo` (`{ id, 
 - Until December 2026 this returned whole user rows, including the legacy `passwordHash`, and the second level repeated each person instead of listing their reports.
 
 #### `GET /users/locations`
-- **Purpose:** location *status* of the users the caller may see (same scope as `/users/team`): `[{ userId, name, designations, status, locationSharingEnabled, lastLocationAt, locationStatus }]` where `locationStatus` is `LIVE` (≤ 5 min), `STALE`, `SHARING_DISABLED` or `UNAVAILABLE`. (The old docs and one web page used the wrong path `/users/team-locations`.)
+- **Purpose:** location status and latest coordinates (when `locationSharingEnabled` is `true`) of the users the caller may see (same scope as `/users/team`): `[{ userId, name, designations, status, locationSharingEnabled, lastLocationAt, locationStatus, lat, lng, accuracy }]` where `locationStatus` is `LIVE` (≤ 5 min), `STALE`, `SHARING_DISABLED` or `UNAVAILABLE`, and `lat`/`lng`/`accuracy` are `null` when sharing is disabled or no history exists.
 
 #### `GET /users/:id/location`
 - **Purpose:** last known position. `403` unless `canViewUserLocation`; `404` for an unknown user (it used to answer `200 SHARING_DISABLED`).

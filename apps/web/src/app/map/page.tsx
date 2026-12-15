@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchAPI } from "@/lib/api";
 import { upsertIssue } from "@/lib/issueList";
 import { PhoneCall, Filter, Navigation2, Activity, WifiOff } from "lucide-react";
@@ -9,99 +9,113 @@ import { useCall } from "@/components/CallProvider";
 import { LocationSharingControl } from "@/components/LocationSharingControl";
 import { useCurrentUser, isCoordinator } from "@/lib/useCurrentUser";
 import { IssueDetailModal } from "@/components/IssueDetailModal";
+import Map, { Marker, NavigationControl } from "react-map-gl/maplibre";
+import 'maplibre-gl/dist/maplibre-gl.css';
+import * as maplibregl from 'maplibre-gl';
+
+if (typeof window !== 'undefined') {
+  maplibregl.setWorkerUrl("/maplibre-worker.mjs");
+}
+
+type MapFilter = 'ALL' | 'STAFF' | 'ISSUES' | 'LIVE_STAFF';
 
 export default function LiveMapPage() {
   const [issues, setIssues] = useState<any[]>([]);
   const [teamLocations, setTeamLocations] = useState<any[]>([]);
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [mapFilter, setMapFilter] = useState<MapFilter>('ALL');
+  const [showLegend, setShowLegend] = useState(false);
   const { socket, isConnected } = useSocket();
   const { initiateCall } = useCall();
   const currentUser = useCurrentUser();
-  
-  // This ref keeps track of latest live locations received via socket
-  const locationsRef = useRef<Record<string, { lat: number; lng: number; status: string }>>({});
+
+  const loadData = useCallback(async () => {
+    try {
+      const [issuesData, locationsData] = await Promise.all([
+        fetchAPI('/issues').catch(() => []),
+        fetchAPI('/users/locations').catch(() => []),
+      ]);
+
+      setIssues(
+        (issuesData || []).filter(
+          (i: any) => i.status !== 'RESOLVED' && i.status !== 'CLOSED' && i.status !== 'VERIFIED' && i.status !== 'REJECTED',
+        ),
+      );
+      setTeamLocations(Array.isArray(locationsData) ? locationsData : []);
+    } catch (err) {
+      console.error("Failed to load map data", err);
+    }
+  }, []);
 
   useEffect(() => {
-    async function loadData() {
-      try {
-        const [issuesData, locationsData] = await Promise.all([
-          fetchAPI('/issues').catch(() => []),
-          fetchAPI('/users/team-locations').catch(() => [])
-        ]);
-
-        setIssues(issuesData.filter((i: any) => i.status !== 'RESOLVED' && i.status !== 'CLOSED'));
-        setTeamLocations(locationsData);
-      } catch (err) {
-        console.error("Failed to load map data", err);
-      }
-    }
     loadData();
-  }, []);
+  }, [loadData]);
+
+  // Refresh lists whenever the socket reconnects so missed events are recovered.
+  useEffect(() => {
+    if (isConnected) {
+      loadData();
+    }
+  }, [isConnected, loadData]);
 
   // Socket updates for real-time location stream & issue movements
   useEffect(() => {
     if (!socket || !isConnected) return;
 
-    // Listen for team location updates
     const handleLocationUpdate = (data: any) => {
-      locationsRef.current[data.userId] = {
-        lat: data.lat,
-        lng: data.lng,
-        status: 'LIVE',
-      };
-
-      setTeamLocations(prev =>
-        prev.map(u =>
+      setTeamLocations((prev) => {
+        const exists = prev.some((u) => u.userId === data.userId);
+        if (!exists) {
+          return prev;
+        }
+        return prev.map((u) =>
           u.userId === data.userId
             ? {
                 ...u,
                 lat: data.lat,
                 lng: data.lng,
+                locationSharingEnabled: true,
                 locationStatus: 'LIVE',
-                lastLocationAt: new Date().toISOString(),
+                lastLocationAt: data.timestamp || new Date().toISOString(),
               }
-            : u
-        )
-      );
+            : u,
+        );
+      });
     };
 
     const handleSharingChanged = (data: any) => {
-      setTeamLocations(prev =>
-        prev.map(u =>
+      const enabled = Boolean(data.locationSharingEnabled ?? data.enabled);
+      setTeamLocations((prev) =>
+        prev.map((u) =>
           u.userId === data.userId
             ? {
                 ...u,
-                locationSharingEnabled: data.enabled,
-                locationStatus: data.enabled ? (u.lastLocationAt ? 'LIVE' : 'UNAVAILABLE') : 'SHARING_DISABLED',
+                locationSharingEnabled: enabled,
+                locationStatus: enabled ? (u.lastLocationAt ? 'LIVE' : 'UNAVAILABLE') : 'SHARING_DISABLED',
               }
-            : u
-        )
+            : u,
+        ),
       );
     };
 
     const handleIssueNew = (issue: any) => {
       if (issue.locationLat != null && issue.locationLng != null) {
-        setIssues(prev => upsertIssue(prev, issue));
+        setIssues((prev) => upsertIssue(prev, issue));
       }
     };
 
     const handleIssueUpdated = (issue: any) => {
-      setIssues(prev => {
-        if (issue.status === 'RESOLVED' || issue.status === 'CLOSED') {
-          return prev.filter(i => i.id !== issue.id);
+      setIssues((prev) => {
+        if (['RESOLVED', 'CLOSED', 'VERIFIED', 'REJECTED'].includes(issue.status)) {
+          return prev.filter((i) => i.id !== issue.id);
         }
-        const exists = prev.some(i => i.id === issue.id);
-        if (exists) {
-          return prev.map(i => (i.id === issue.id ? issue : i));
-        } else if (issue.locationLat != null && issue.locationLng != null) {
-          return [issue, ...prev];
-        }
-        return prev;
+        return upsertIssue(prev, issue);
       });
     };
 
     const handleIssueDeleted = (issueId: string) => {
-      setIssues(prev => prev.filter(i => i.id !== issueId));
+      setIssues((prev) => prev.filter((i) => i.id !== issueId));
     };
 
     socket.on('location:update', handleLocationUpdate);
@@ -119,45 +133,52 @@ export default function LiveMapPage() {
     };
   }, [socket, isConnected]);
 
-  const activeUserPoints = teamLocations.filter(
-    u => u.lat != null && u.lng != null && u.locationStatus !== 'SHARING_DISABLED'
-  );
-  const activeIssuePoints = issues.filter(i => i.locationLat != null && i.locationLng != null);
+  const activeUserPoints = useMemo(() => {
+    const withCoords = teamLocations.filter(
+      (u) => u.lat != null && u.lng != null && u.locationSharingEnabled && u.locationStatus !== 'SHARING_DISABLED',
+    );
+    if (mapFilter === 'ISSUES') return [];
+    if (mapFilter === 'LIVE_STAFF') return withCoords.filter((u) => u.locationStatus === 'LIVE');
+    return withCoords;
+  }, [teamLocations, mapFilter]);
+
+  const activeIssuePoints = useMemo(() => {
+    if (mapFilter === 'STAFF' || mapFilter === 'LIVE_STAFF') return [];
+    return issues.filter((i) => i.locationLat != null && i.locationLng != null);
+  }, [issues, mapFilter]);
+
   const totalLocatedPoints = activeUserPoints.length + activeIssuePoints.length;
 
-  // Dynamically calculate coordinate projection based on active coordinates
-  const getMapCoordinates = (lat: number, lng: number) => {
-    const allLats = [
-      ...activeUserPoints.map(u => u.lat as number),
-      ...activeIssuePoints.map(i => i.locationLat as number)
+  const { centerLat, centerLng, defaultZoom } = useMemo(() => {
+    const lats = [
+      ...activeUserPoints.map((u) => u.lat as number),
+      ...activeIssuePoints.map((i) => i.locationLat as number),
     ];
-    const allLngs = [
-      ...activeUserPoints.map(u => u.lng as number),
-      ...activeIssuePoints.map(i => i.locationLng as number)
+    const lngs = [
+      ...activeUserPoints.map((u) => u.lng as number),
+      ...activeIssuePoints.map((i) => i.locationLng as number),
     ];
-
-    if (allLats.length <= 1) {
-      return { top: '50%', left: '50%' };
+    if (lats.length === 0) {
+      return { centerLat: 20, centerLng: 0, defaultZoom: 1.5 };
     }
-
-    const minLat = Math.min(...allLats);
-    const maxLat = Math.max(...allLats);
-    const minLng = Math.min(...allLngs);
-    const maxLng = Math.max(...allLngs);
-
-    const latSpan = Math.max(maxLat - minLat, 0.005);
-    const lngSpan = Math.max(maxLng - minLng, 0.005);
-
-    const top = 82 - ((lat - minLat) / latSpan) * 64;
-    const left = 18 + ((lng - minLng) / lngSpan) * 64;
-
-    return { 
-      top: `${Math.max(10, Math.min(90, top))}%`, 
-      left: `${Math.max(10, Math.min(90, left))}%` 
+    return {
+      centerLat: lats.reduce((a, b) => a + b, 0) / lats.length,
+      centerLng: lngs.reduce((a, b) => a + b, 0) / lngs.length,
+      defaultZoom: 12,
     };
+  }, [activeUserPoints, activeIssuePoints]);
+
+  const cycleFilter = () => {
+    const order: MapFilter[] = ['ALL', 'STAFF', 'LIVE_STAFF', 'ISSUES'];
+    setMapFilter((prev) => order[(order.indexOf(prev) + 1) % order.length]);
   };
 
-  const [showLegend, setShowLegend] = useState(false);
+  const filterLabel: Record<MapFilter, string> = {
+    ALL: 'All Layers',
+    STAFF: 'Staff Only',
+    LIVE_STAFF: 'Live Staff',
+    ISSUES: 'Issues Only',
+  };
 
   return (
     <div className="flex flex-col h-[calc(100dvh-5.5rem)] md:h-[calc(100dvh-6rem)] max-w-7xl mx-auto min-w-0">
@@ -169,12 +190,15 @@ export default function LiveMapPage() {
           <p className="text-[#94A3B8] font-mono text-xs sm:text-sm mt-1 sm:mt-2 tracking-wide uppercase">Real-time geospatial telemetry</p>
         </div>
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 w-full md:w-auto">
-          {/* Explicit location sharing control for field coordinators */}
           {isCoordinator(currentUser) && (
             <LocationSharingControl className="w-full sm:w-auto" />
           )}
-          <button className="btn-outline text-xs sm:text-[13px] min-h-[40px] flex items-center justify-center">
-            <Filter size={15} className="mr-2" /> Filters
+          <button
+            onClick={cycleFilter}
+            className="btn-outline text-xs sm:text-[13px] min-h-[40px] flex items-center justify-center"
+            title="Cycle visible map layers"
+          >
+            <Filter size={15} className="mr-2" /> {filterLabel[mapFilter]}
           </button>
         </div>
       </header>
@@ -193,68 +217,75 @@ export default function LiveMapPage() {
           <div className={`${showLegend ? 'block' : 'hidden'} sm:block bg-[#030304]/90 backdrop-blur-md p-3 sm:p-4 rounded-xl border border-[#1E293B] text-[9px] sm:text-[10px] font-mono uppercase tracking-widest space-y-2 sm:space-y-3 shadow-[0_0_20px_rgba(247,147,26,0.1)]`}>
             <h3 className="font-bold text-[#F7931A] border-b border-[#1E293B] pb-1.5 mb-1.5">Telemetry Legend</h3>
             <div className="flex items-center gap-2 text-[#94A3B8]">
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.5)]"></div> Live ({teamLocations.filter(u => u.locationStatus === 'LIVE').length})
+              <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.5)]"></div> Live ({teamLocations.filter((u) => u.locationStatus === 'LIVE').length})
             </div>
             <div className="flex items-center gap-2 text-[#94A3B8]">
-              <div className="w-2.5 h-2.5 rounded-full bg-[#EA580C] shadow-[0_0_10px_rgba(234,88,12,0.5)]"></div> Stale ({teamLocations.filter(u => u.locationStatus === 'STALE').length})
+              <div className="w-2.5 h-2.5 rounded-full bg-[#EA580C] shadow-[0_0_10px_rgba(234,88,12,0.5)]"></div> Stale ({teamLocations.filter((u) => u.locationStatus === 'STALE').length})
             </div>
             <div className="flex items-center gap-2 text-[#94A3B8]">
-              <div className="w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.5)]"></div> Open Issues ({activeIssuePoints.length})
+              <div className="w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.5)]"></div> Open Issues ({issues.filter((i) => i.locationLat != null && i.locationLng != null).length})
             </div>
             <div className="flex items-center gap-2 text-[#94A3B8] opacity-60">
-              <WifiOff size={12} /> Sharing Off ({teamLocations.filter(u => u.locationStatus === 'SHARING_DISABLED').length})
+              <WifiOff size={12} /> Sharing Off ({teamLocations.filter((u) => u.locationStatus === 'SHARING_DISABLED').length})
             </div>
-            <div className="flex items-center gap-2 text-[#FFD600] pt-1 border-t border-[#1E293B]">
-              <div className="w-2 h-2 rounded-full bg-[#FFD600] animate-ping"></div> Gateway Online
+            <div className={`flex items-center gap-2 pt-1 border-t border-[#1E293B] ${isConnected ? 'text-[#FFD600]' : 'text-red-400'}`}>
+              <div className={`w-2 h-2 rounded-full ${isConnected ? 'bg-[#FFD600] animate-ping' : 'bg-red-500'}`}></div>
+              {isConnected ? 'Gateway Online' : 'Gateway Offline'}
             </div>
           </div>
         </div>
 
         <div className="flex-1 bg-[#0F1115] relative overflow-hidden rounded-lg">
-          {/* Map Grid Background */}
-          <div className="absolute inset-0 opacity-10 bg-grid-pattern"></div>
+          <Map
+            key={`${totalLocatedPoints > 0 ? 'located' : 'empty'}-${Math.round(centerLat * 100)}-${Math.round(centerLng * 100)}`}
+            initialViewState={{
+              longitude: centerLng,
+              latitude: centerLat,
+              zoom: defaultZoom,
+            }}
+            mapStyle="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"
+            style={{ width: '100%', height: '100%' }}
+            onClick={() => setSelectedUserId(null)}
+          >
+            <NavigationControl position="top-right" />
 
-          {/* Active Users with Real Location */}
-          {activeUserPoints.map(u => {
-            const coords = getMapCoordinates(u.lat!, u.lng!);
-            return (
-              <MapMarker 
-                key={u.userId} 
-                top={coords.top} 
-                left={coords.left} 
-                designation={u.designations?.[0] || 'Staff'} 
-                name={u.name} 
-                locationStatus={u.locationStatus} 
-                lastLocationAt={u.lastLocationAt}
-                onCall={() => initiateCall(u.userId, u.name, false)}
-              />
-            );
-          })}
-
-          {/* Active Issues with Real Location */}
-          {activeIssuePoints.map((issue) => {
-            const coords = getMapCoordinates(issue.locationLat, issue.locationLng);
-            return (
-              <div 
-                key={issue.id} 
-                onClick={() => setSelectedIssueId(issue.id)}
-                className="absolute flex flex-col items-center animate-pulse cursor-pointer group z-10" 
-                style={{ top: coords.top, left: coords.left }}
-                title="Click to view issue details & full status"
-              >
-                <div className="w-6 h-6 bg-red-500/20 rounded-full flex items-center justify-center border border-red-500/50 group-hover:scale-125 transition-transform">
-                  <div className="w-3 h-3 bg-red-500 rounded-full shadow-[0_0_20px_rgba(239,68,68,0.8)] border-2 border-[#0F1115]"></div>
+            {activeIssuePoints.map((issue) => (
+              <Marker key={issue.id} longitude={issue.locationLng} latitude={issue.locationLat} anchor="bottom">
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedIssueId(issue.id);
+                  }}
+                  className="flex flex-col items-center animate-pulse cursor-pointer group"
+                  title="Click to view issue details & full status"
+                >
+                  <span className="text-[10px] font-mono font-bold mb-1 bg-[#030304]/90 group-hover:bg-[#F7931A] text-[#94A3B8] group-hover:text-black px-2 py-0.5 rounded border border-[#1E293B] shadow-lg backdrop-blur-md max-w-[120px] sm:max-w-[180px] truncate transition-colors">
+                    {issue.title}
+                  </span>
+                  <div className="w-6 h-6 bg-red-500/20 rounded-full flex items-center justify-center border border-red-500/50 group-hover:scale-125 transition-transform">
+                    <div className="w-3 h-3 bg-red-500 rounded-full shadow-[0_0_20px_rgba(239,68,68,0.8)] border-2 border-[#0F1115]"></div>
+                  </div>
                 </div>
-                <span className="text-[10px] font-mono font-bold mt-2 bg-[#030304]/90 group-hover:bg-[#F7931A] text-[#94A3B8] group-hover:text-black px-2 py-0.5 rounded border border-[#1E293B] shadow-lg backdrop-blur-md max-w-[120px] sm:max-w-[180px] truncate transition-colors">
-                  {issue.title}
-                </span>
-              </div>
-            );
-          })}
+              </Marker>
+            ))}
 
-          {/* Empty State when no live GPS coordinates are broadcast yet */}
+            {activeUserPoints.map((u) => (
+              <Marker key={u.userId} longitude={u.lng} latitude={u.lat} anchor="center">
+                <MapMarker
+                  designation={u.designations?.[0] || 'Staff'}
+                  name={u.name}
+                  locationStatus={u.locationStatus}
+                  lastLocationAt={u.lastLocationAt}
+                  isOpen={selectedUserId === u.userId}
+                  onToggle={() => setSelectedUserId((prev) => (prev === u.userId ? null : u.userId))}
+                  onCall={() => initiateCall(u.userId, u.name, false)}
+                />
+              </Marker>
+            ))}
+          </Map>
+
           {totalLocatedPoints === 0 && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-4 sm:p-6 bg-black/40 backdrop-blur-sm z-0">
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-4 sm:p-6 bg-black/40 backdrop-blur-sm z-0 pointer-events-none">
               <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-[#EA580C]/10 border border-[#EA580C]/30 flex items-center justify-center text-[#F7931A] mb-3 sm:mb-4 shadow-[0_0_20px_rgba(234,88,12,0.2)]">
                 <Navigation2 size={24} />
               </div>
@@ -267,26 +298,32 @@ export default function LiveMapPage() {
         </div>
       </div>
 
-      {/* Full Status & Image Evidence Modal */}
       {selectedIssueId && (
         <IssueDetailModal
           issueId={selectedIssueId}
           onClose={() => setSelectedIssueId(null)}
+          onUpdated={loadData}
         />
       )}
     </div>
   );
 }
 
-function MapMarker({ top, left, designation, name, locationStatus, lastLocationAt, onCall }: any) {
+function MapMarker({ designation, name, locationStatus, lastLocationAt, isOpen, onToggle, onCall }: any) {
   const isLive = locationStatus === 'LIVE';
   const isStale = locationStatus === 'STALE';
 
   return (
-    <div className="absolute group cursor-pointer" style={{ top, left }}>
+    <div
+      className="relative group cursor-pointer"
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+    >
       <div className="relative flex flex-col items-center">
-        {/* Tooltip */}
-        <div className="absolute bottom-full mb-3 opacity-0 group-hover:opacity-100 transition-all transform translate-y-2 group-hover:translate-y-0 bg-[#030304]/90 backdrop-blur-md text-sm p-4 rounded-xl border border-[#1E293B] shadow-[0_0_30px_rgba(247,147,26,0.2)] whitespace-nowrap z-10 min-w-[160px]">
+        {/* Tooltip (opens on hover or click for touch devices) */}
+        <div className={`absolute bottom-full mb-3 transition-all bg-[#030304]/95 backdrop-blur-md text-sm p-4 rounded-xl border border-[#1E293B] shadow-[0_0_30px_rgba(247,147,26,0.2)] whitespace-nowrap z-20 min-w-[160px] ${isOpen ? 'opacity-100 pointer-events-auto translate-y-0' : 'opacity-0 pointer-events-none translate-y-2 group-hover:opacity-100 group-hover:pointer-events-auto group-hover:translate-y-0'}`}>
           <p className="font-heading font-bold text-white">{name}</p>
           <p className="text-[#F7931A] font-mono text-[10px] uppercase tracking-widest mt-1">{designation}</p>
           <div className="mt-2 text-[10px] font-mono flex items-center gap-1.5">
@@ -301,15 +338,18 @@ function MapMarker({ top, left, designation, name, locationStatus, lastLocationA
             </p>
           )}
           <div className="flex items-center gap-2 mt-3 pt-3 border-t border-[#1E293B]">
-            <button 
-              onClick={onCall}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onCall();
+              }}
               className="flex-1 btn-primary py-1.5 text-[10px] tracking-widest flex items-center justify-center gap-1.5"
             >
               <PhoneCall size={11} /> CALL
             </button>
           </div>
         </div>
-        
+
         {/* Marker */}
         <div className={`w-11 h-11 rounded-full border ${isLive ? 'border-emerald-400 bg-emerald-500/20' : 'border-[#F7931A] bg-gradient-to-tr from-[#EA580C] to-[#F7931A]'} flex items-center justify-center shadow-[0_0_20px_rgba(234,88,12,0.6)] relative z-0 hover:scale-110 transition-transform`}>
           <span className="text-xs font-heading font-bold text-white">{name.substring(0, 2).toUpperCase()}</span>

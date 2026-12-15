@@ -717,12 +717,17 @@ describe('IssuesService', () => {
 
   // ───────────────────────────────────────────────────────────────────────
   describe('dashboard stats', () => {
-    it('counts only what the caller may see', async () => {
+    it('counts only what the caller may see and excludes terminal states from open counts', async () => {
       h.authorization.getIssueVisibilityFilter.mockResolvedValue({ reportedById: citizen.userId });
       await h.service.getDashboardStats(citizen);
 
       const firstWhere = h.prisma.issue.count.mock.calls[0][0].where;
       expect(firstWhere).toEqual({ AND: [{ type: IssueType.ISSUE }, { reportedById: citizen.userId }] });
+
+      const openWhere = h.prisma.issue.count.mock.calls[1][0].where;
+      expect(openWhere.status.in).toContain(IssueStatus.ASSIGNED);
+      expect(openWhere.status.in).not.toContain(IssueStatus.VERIFIED);
+      expect(openWhere.status.in).not.toContain(IssueStatus.REJECTED);
     });
   });
 });

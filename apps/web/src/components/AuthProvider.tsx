@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { API_URL } from "@/lib/api";
+import { API_URL, AUTH_REFRESHED_EVENT, refreshSessionToken, storeSession } from "@/lib/api";
 import { UserCircle } from "lucide-react";
 
 /** A message the user can act on, whatever went wrong. */
@@ -34,6 +34,46 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Proactively renew the access token ~5 minutes before it expires so active
+  // tabs stay signed in across the 1-hour Supabase JWT lifetime.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const scheduleRefresh = () => {
+      clearTimeout(timer);
+      const refreshToken = localStorage.getItem('refresh_token');
+      if (!refreshToken) return;
+
+      const rawExp = Number(localStorage.getItem('token_expires_at'));
+      const leadMs = 5 * 60 * 1000;
+      const defaultDelayMs = 45 * 60 * 1000;
+      const delayMs = Number.isFinite(rawExp) && rawExp > 0
+        ? Math.max(10_000, rawExp - Date.now() - leadMs)
+        : defaultDelayMs;
+
+      timer = setTimeout(async () => {
+        const renewed = await refreshSessionToken();
+        if (renewed) {
+          scheduleRefresh();
+        } else if (!localStorage.getItem('token')) {
+          setIsAuthenticated(false);
+        } else {
+          // Retry shortly on transient network/503 failure.
+          timer = setTimeout(scheduleRefresh, 60_000);
+        }
+      }, delayMs);
+    };
+
+    scheduleRefresh();
+    window.addEventListener(AUTH_REFRESHED_EVENT, scheduleRefresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener(AUTH_REFRESHED_EVENT, scheduleRefresh);
+    };
+  }, [isAuthenticated]);
+
   const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
@@ -52,8 +92,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const data = await res.json().catch(() => null);
       if (res.ok && data?.access_token) {
-        localStorage.setItem('token', data.access_token);
-        localStorage.setItem('user', JSON.stringify(data.user));
+        storeSession(data);
         setIsAuthenticated(true);
       } else {
         setError(describeLoginFailure(res.status, data));
