@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef } from "react";
 import { fetchAPI } from "@/lib/api";
+import { upsertIssue } from "@/lib/issueList";
 import { PhoneCall, Filter, Navigation2, Activity, WifiOff } from "lucide-react";
 import { useSocket } from "@/components/SocketProvider";
 import { useCall } from "@/components/CallProvider";
@@ -80,7 +81,7 @@ export default function LiveMapPage() {
 
     const handleIssueNew = (issue: any) => {
       if (issue.locationLat != null && issue.locationLng != null) {
-        setIssues(prev => [issue, ...prev]);
+        setIssues(prev => upsertIssue(prev, issue));
       }
     };
 
@@ -99,16 +100,22 @@ export default function LiveMapPage() {
       });
     };
 
+    const handleIssueDeleted = (issueId: string) => {
+      setIssues(prev => prev.filter(i => i.id !== issueId));
+    };
+
     socket.on('location:update', handleLocationUpdate);
     socket.on('location:sharing_changed', handleSharingChanged);
     socket.on('issue:new', handleIssueNew);
     socket.on('issue:updated', handleIssueUpdated);
+    socket.on('issue:deleted', handleIssueDeleted);
 
     return () => {
       socket.off('location:update', handleLocationUpdate);
       socket.off('location:sharing_changed', handleSharingChanged);
       socket.off('issue:new', handleIssueNew);
       socket.off('issue:updated', handleIssueUpdated);
+      socket.off('issue:deleted', handleIssueDeleted);
     };
   }, [socket, isConnected]);
 

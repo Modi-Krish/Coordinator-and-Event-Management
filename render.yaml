@@ -3,20 +3,37 @@ services:
     name: realtime-coordinator-api
     env: node
     plan: free # Explicitly using the free tier
+    # Render calls this to decide the instance is alive. It never touches the
+    # database, so a database blip cannot make the platform restart the API.
+    healthCheckPath: /health
     buildCommand: npm install && npx prisma generate --schema=apps/api/prisma/schema.prisma && npm run build -w apps/api
     startCommand: npm run start:prod -w apps/api
     envVars:
+      # ── Database ───────────────────────────────────────────────────────────
       - key: DATABASE_URL
         sync: false
       - key: DIRECT_URL
         sync: false
+      # ── Supabase Auth (the only identity provider) ─────────────────────────
       - key: NEXT_PUBLIC_SUPABASE_URL
         sync: false
       - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
-      - key: SUPABASE_JWT_SECRET
+      # ── Web app origin(s) allowed to call the API (CORS + Socket.io) ───────
+      # REQUIRED in production, e.g. https://your-web-app.example.com
+      # Comma-separate several origins. "*" is rejected at startup.
+      - key: WEB_ORIGIN
         sync: false
-      - key: JWT_SECRET
-        sync: false
+      # ── Signs the short-lived attachment links (min. 32 characters) ────────
+      # Generated once by Render. Rotating it invalidates links already issued.
+      - key: UPLOAD_URL_SECRET
+        generateValue: true
+      # NOTE: attachments are stored on the instance's local disk, which is
+      # ephemeral on the free plan: files disappear on every deploy/restart.
+      # Move to object storage (S3/R2) or attach a persistent disk and point
+      # UPLOAD_DIR at it before relying on uploads in production.
+      #
+      # JWT_SECRET and SUPABASE_JWT_SECRET are no longer used for authentication
+      # (Supabase validates the tokens) and can be deleted from the dashboard.

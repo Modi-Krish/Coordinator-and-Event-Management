@@ -6,7 +6,7 @@ This document indexes all major features implemented in the repository, linking 
 
 ## 1. Feature: Incident Reporting (`FEAT-01`)
 
-- **Purpose:** Allows citizens and students to report localized issues (e.g. broken infrastructure, hazards) with mandatory GPS location and optional photo attachments.
+- **Purpose:** Allows citizens and students to report localized issues (e.g. broken infrastructure, hazards) with their GPS location and an optional photo or video.
 - **Allowed Roles:** `CITIZEN`, `STAFF`, `SUPERVISOR`, `ADMIN`.
 - **Frontend Entry Point:** `/report` ([`apps/web/src/app/report/page.tsx`](../../apps/web/src/app/report/page.tsx)).
 - **Backend Endpoints:**
@@ -14,12 +14,12 @@ This document indexes all major features implemented in the repository, linking 
   - `POST /issues/:id/attachments` handled by [`IssuesController.uploadAttachment`](../../apps/api/src/issues/issues.controller.ts)
 - **Database Entities:** `Issue` (title, description, locationLat, locationLng, category, type, status, reportedById, assignedToId), `IssueAttachment` (fileUrl, mimeType, fileSize).
 - **Business Logic:**
-  - If `assignedToId` is omitted and `type === 'ISSUE'`, the system performs automated **round-robin coordinator assignment** among active `STAFF` members with the `COORDINATOR` designation.
+  - If `assignedToId` is omitted, the system performs automated **round-robin coordinator assignment** (`BR-ISSUE-01`) among active `STAFF` members with the `COORDINATOR` designation.
   - If assigned, initial status is `ASSIGNED`; otherwise, initial status is `REPORTED`.
 - **Side Effects:**
-  - Emits `issue:new` via Socket.io to all connected clients.
-  - Creates an in-app `Notification` and emits `notification:new` to the assigned coordinator.
-- **Validation Rules:** Title is required; location coordinates (`locationLat`, `locationLng`) are required.
+  - Emits `issue:new` via Socket.io to the people who may see the issue (`BR-COMMS-03`).
+  - Creates an in-app `Notification` and emits `notification:new` to the assigned coordinator, or to every supervisor and admin if nobody could be assigned.
+- **Validation Rules:** The API requires only a title; coordinates must be valid if sent. The web form also requires a captured GPS position (`ISSUE-25`). Attachments follow `BR-ISSUE-09`.
 
 ---
 
@@ -28,15 +28,16 @@ This document indexes all major features implemented in the repository, linking 
 - **Purpose:** Segregates high-level civic incidents from staff operational work orders using type-based filtering (`type=ISSUE` vs `type=TASK`).
 - **Allowed Roles:**
   - `CITIZEN`: Sees only their own reported items.
-  - `STAFF`: Sees items assigned to them.
-  - `SUPERVISOR`, `ADMIN`: Full visibility across all items.
+  - `STAFF`: Sees items they reported or are assigned; with a `FACULTY`, `INTERN` or `CORE` designation also those of their direct reports.
+  - `SUPERVISOR`, `ADMIN` and the `MANAGER` designation: Full visibility across all items.
+  - The exact rule is `BR-ISSUE-03`.
 - **Frontend Entry Points:**
   - `/` (Main Overview): Shows unified metrics, active ticket feeds, and live MapLibre map.
   - `/issues`: Filtered view showing `GET /issues?type=ISSUE`.
   - `/tasks`: Filtered view showing `GET /issues?type=TASK`.
 - **Backend Endpoint:** `GET /issues?type={type}` handled by [`IssuesController.getIssues`](../../apps/api/src/issues/issues.controller.ts).
 - **Database Entities:** `Issue`.
-- **Real-Time Integration:** Listens on Socket.io events `issue:new`, `issue:updated`, and `issue:deleted` to update dashboard state reactively without page reloads.
+- **Real-Time Integration:** Listens on Socket.io events `issue:new`, `issue:updated`, and `issue:deleted` to update dashboard state reactively without page reloads. Events missed while disconnected are not repeated (`ISSUE-31`).
 
 ---
 
@@ -44,37 +45,35 @@ This document indexes all major features implemented in the repository, linking 
 
 - **Purpose:** Governs the status lifecycle of an issue from intake to closure with permission checks on sensitive transitions.
 - **Allowed Roles:**
-  - General Transitions (`ACCEPTED`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`): Assignee, Reporter, or Supervisor/Admin.
-  - **Verification Transition (`VERIFIED`): Restricted exclusively to `SUPERVISOR` or `ADMIN`.
-- **Frontend Entry Points:** Status buttons on `/issues` and `/tasks` cards.
+  - `ACCEPTED`, `IN_PROGRESS`, `RESOLVED`: the assignee or a supervisor/admin. The reporter can only reopen a resolved issue.
+  - **`VERIFIED`, `CLOSED` and `REJECTED`:** restricted to `SUPERVISOR` or `ADMIN`.
+  - The full table is `BR-ISSUE-02`.
+- **Frontend Entry Points:** Status menus on `/issues` and `/tasks`, and the buttons in the detail window. They can offer a step the API refuses (`ISSUE-24`).
 - **Backend Endpoint:** `PATCH /issues/:id/status` handled by [`IssuesController.updateStatus`](../../apps/api/src/issues/issues.controller.ts).
 - **Database Entities:** `Issue`, `IssueStatusHistory`.
-- **State Progression:**
-  ```
-  REPORTED -> ASSIGNED -> ACCEPTED -> IN_PROGRESS -> RESOLVED -> VERIFIED -> CLOSED
-                                                  \-> ESCALATED / REJECTED
-  ```
+- **State Progression:** the usual path is `REPORTED -> ASSIGNED -> ACCEPTED -> IN_PROGRESS -> RESOLVED -> VERIFIED -> CLOSED`. [`WORKFLOWS.md`](WORKFLOWS.md) shows the other steps.
 - **Business Invariants:**
   - Attempting to set `status = VERIFIED` without `SUPERVISOR` or `ADMIN` role throws `403 Forbidden`.
+  - A step that does not exist, or a status somebody else changed in the meantime, answers `409 Conflict`.
   - Setting `ACCEPTED` records `acceptedAt = now()`.
   - Setting `RESOLVED` records `resolvedAt = now()`.
   - Setting `CLOSED` records `closedAt = now()`.
-  - Emits `issue:updated` to all connected WebSocket clients.
+  - Emits `issue:updated` to the people who may see the issue.
 
 ---
 
 ## 4. Feature: Live GIS Map & Personnel Tracking (`FEAT-04`)
 
-- **Purpose:** Displays live incident markers and real-time field staff GPS locations on an interactive vector map.
-- **Allowed Roles:** All authenticated users (`CITIZEN`, `STAFF`, `SUPERVISOR`, `ADMIN`).
+- **Purpose:** Displays live incident markers and real-time field staff GPS locations.
+- **Allowed Roles:** Everyone sees the markers of the issues they may see. Live staff positions go only to the person's direct managers and to admins (`BR-COMMS-01`).
 - **Frontend Entry Points:**
-  - `/` (Mini dashboard map)
-  - `/map` (Full-screen dedicated interactive map)
-- **Map Engine:** MapLibre GL v6 with `react-map-gl`, utilizing a local web worker at `/maplibre-worker.mjs` to avoid cross-origin restrictions.
+  - `/` (Dashboard map)
+  - `/map` (Positions in a plain box; does not draw a map or show staff yet, `ISSUE-21`)
+- **Map Engine (dashboard):** MapLibre GL v6 with `react-map-gl`, utilizing a local web worker at `/maplibre-worker.mjs` to avoid cross-origin restrictions.
 - **WebSocket Events:**
   - Client sends `location:update` `{ lat, lng, accuracy }`.
   - Handled by [`RealtimeGateway.handleLocationUpdate`](../../apps/api/src/realtime/realtime.gateway.ts).
-  - Emits `location:update` to `managers_of:<userId>` and `all_locations`.
+  - Emits `location:update` to `managers_of:<userId>` and `all_locations`, only while the sender has location sharing turned on.
 - **Database Entities:** `LocationHistory` (stores historical breadcrumbs).
 
 ---
@@ -85,17 +84,18 @@ This document indexes all major features implemented in the repository, linking 
 - **Mechanism:** Background cron job running via NestJS `@Cron(CronExpression.EVERY_30_MINUTES)`.
 - **Backend File:** [`EscalationService.handleIssueEscalations`](../../apps/api/src/escalation/escalation.service.ts).
 - **Escalation Rules:**
-  - Evaluates issues created > 2 hours ago.
-  - Excludes issues in `RESOLVED`, `CLOSED`, `ESCALATED`, or `REJECTED` status.
-  - If the assigned staff member has an established reporting manager in `UserRelationship`, the issue status is updated to `ESCALATED`.
-  - A notification (`type = 'ESCALATION'`) is pushed to the manager's inbox and broadcast via WebSocket.
-  - An `issue:updated` event is broadcast globally.
+  - Evaluates issues created > 2 hours ago and tasks whose deadline has passed, whether assigned or not (`BR-ESCALATE-01`).
+  - Only `REPORTED`, `RECEIVED`, `ASSIGNED`, `ACCEPTED` and `IN_PROGRESS` items are escalated; finished work is never touched.
+  - A notification (`type = 'ESCALATION'`) goes to the assignee's direct managers, or to all supervisors and admins if there are none (`BR-ESCALATE-02`).
+  - An `issue:updated` event goes to the people who may see the issue.
 
 ---
 
 ## 6. Feature: WebRTC Voice & Video Communications (`FEAT-06`)
 
 - **Purpose:** Encrypted peer-to-peer audio and video calls between coordinators, field workers, and managers.
+- **Current State:** Calls ring and can be accepted, declined and ended, but carry no sound or picture yet (`ISSUE-20`).
+- **Who May Call Whom:** `BR-COMMS-02`.
 - **Frontend Entry Points:**
   - `/calls` ([`apps/web/src/app/calls/page.tsx`](../../apps/web/src/app/calls/page.tsx))
   - Call action buttons in the `/team` directory.
@@ -104,6 +104,7 @@ This document indexes all major features implemented in the repository, linking 
   - `POST /calls/initiate`: Creates a call record and notifies target over WS.
   - `PATCH /calls/:id/status`: Updates call status (`ACCEPTED`, `REJECTED`, `ENDED`, `MISSED`).
   - `GET /calls`: Retrieves call history.
+  - The web app does not use these three endpoints yet; it only uses the socket events.
   - WebSocket Events: `call:signal` (SDP/ICE candidate relay), `call:accept`, `call:reject`.
 - **Database Entities:** `Call` (initiatedById, recipientId, callType, status, startedAt, endedAt, durationSeconds).
 
@@ -115,12 +116,12 @@ This document indexes all major features implemented in the repository, linking 
 - **Frontend Entry Point:** `/team` ([`apps/web/src/app/team/page.tsx`](../../apps/web/src/app/team/page.tsx)).
 - **Backend Endpoints:**
   - `GET /users/team`: Returns accessible team members.
-  - `GET /users/hierarchy`: Returns hierarchical tree.
-  - `POST /users`: Creates a new user and creates a `DIRECT_REPORT` entry in `UserRelationship`.
+  - `GET /users/hierarchy`: Returns the caller's direct reports and, for each of them, their own direct reports. Not used by the web app yet.
+  - `POST /users`: Creates the sign-in identity, the profile and the `DIRECT_REPORT` entry in `UserRelationship`, and returns a one-time password once (`BR-AUTH-04`).
 - **Database Entities:** `User`, `Department`, `UserRelationship`.
 - **Permission Rules:**
-  - `ADMIN` and `SUPERVISOR` see all team members.
-  - `STAFF` see only their direct subordinates.
+  - `ADMIN`, `SUPERVISOR` and the `MANAGER` designation see all team members. Everyone else sees only their direct subordinates.
+  - Only `SUPERVISOR` and `ADMIN` can create users. The form on the Team page cannot be reached at the moment (`ISSUE-23`).
   - `ADMIN` can specify `reportingManagerId` when provisioning users to attach subordinates to other managers.
 
 ---
@@ -139,6 +140,6 @@ This document indexes all major features implemented in the repository, linking 
   - **Evidence & Photo Gallery:** Previews all attached photos with formatted file size, upload timestamp, and uploader attribution.
   - **Fullscreen High-Resolution Lightbox:** Modal zoom preview allowing coordinators to inspect incident photos in detail, open in new tab, or download.
   - **Field Resolution Proof Upload:** Field coordinators and authorized personnel can upload photo proof of resolution via `POST /issues/:id/attachments` directly from the detail modal.
-  - **Quick Status Transitions:** Contextual quick action buttons (Accept, Start Work, Mark Resolved for coordinators; Verify, Close, Escalate, Reject for supervisors).
+  - **Quick Status Transitions:** Quick action buttons (Accept, Start Work, Mark Resolved for coordinators; Verify, Close, Escalate, Reject for supervisors).
   - **Audit History Trail:** Chronological timeline showing state transitions, actor names, designations, and remarks.
-  - **Integrated WebRTC Link:** One-click peer-to-peer audio/video call to the assigned coordinator or reporter.
+  - **Integrated WebRTC Link:** One-click call to the assigned coordinator or reporter (no sound yet, `ISSUE-20`).

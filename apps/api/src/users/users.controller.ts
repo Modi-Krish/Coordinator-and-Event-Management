@@ -1,80 +1,75 @@
 import {
+  Body,
   Controller,
   Get,
-  Post,
-  Body,
-  Patch,
   Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
   UseGuards,
-  Request,
 } from '@nestjs/common';
-import { UsersService } from './users.service';
+import { Throttle } from '@nestjs/throttler';
+import { Role } from '@prisma/client';
+import type { AuthUser } from '../auth/auth-user';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { Roles } from '../auth/decorators/roles.decorator';
-import { Role } from '@prisma/client';
+import { AppThrottlerGuard } from '../common/app-throttler.guard';
+import { CreateUserDto, SetLocationSharingDto, UpdateRolesDto } from './dto/users.dto';
+import { UsersService } from './users.service';
 
 @Controller('users')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, AppThrottlerGuard, RolesGuard)
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
-  // ── Create new user ────────────────────────────────────────────────────
+  // ── Create a user: supervisors/admins only, never above their own level ──
   @Post()
-  @Roles(Role.SUPERVISOR, Role.ADMIN, Role.STAFF)
-  async createUser(@Request() req: any, @Body() data: any) {
-    let managerId = req.user.userId;
-    if (data.reportingManagerId && req.user.roles?.includes(Role.ADMIN)) {
-      managerId = data.reportingManagerId;
-    }
-    return this.usersService.createUser(managerId, data);
+  @Roles(Role.SUPERVISOR, Role.ADMIN)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  createUser(@CurrentUser() user: AuthUser, @Body() dto: CreateUserDto) {
+    return this.usersService.createUser(user, dto);
   }
 
-  // ── Team members (role-scoped) ──────────────────────────────────────────
+  // ── Team members (role-scoped) ───────────────────────────────────────────
   @Get('team')
-  async getMyTeam(@Request() req: any) {
-    return this.usersService.getMyTeam(
-      req.user.userId,
-      req.user.roles,
-      req.user.designations,
-    );
+  getMyTeam(@CurrentUser() user: AuthUser) {
+    return this.usersService.getMyTeam(user.userId, user.roles, user.designations);
   }
 
-  // ── Hierarchy tree ─────────────────────────────────────────────────────
+  // ── Hierarchy tree ───────────────────────────────────────────────────────
   @Get('hierarchy')
-  async getHierarchy(@Request() req: any) {
-    return this.usersService.getHierarchy(req.user.userId);
+  getHierarchy(@CurrentUser() user: AuthUser) {
+    return this.usersService.getHierarchy(user.userId);
   }
 
-  // ── Team location overview ─────────────────────────────────────────────
+  // ── Team location overview ───────────────────────────────────────────────
   @Get('locations')
-  async getTeamLocations(@Request() req: any) {
-    return this.usersService.getTeamLocations(req.user);
+  getTeamLocations(@CurrentUser() user: AuthUser) {
+    return this.usersService.getTeamLocations(user);
   }
 
-  // ── Single user location ───────────────────────────────────────────────
+  // ── Single user location ─────────────────────────────────────────────────
   @Get(':id/location')
-  async getUserLastLocation(@Request() req: any, @Param('id') id: string) {
-    return this.usersService.getUserLastLocation(req.user, id);
+  getUserLastLocation(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.usersService.getUserLastLocation(user, id);
   }
 
-  // ── Location sharing toggle ─────────────────────────────────────────────
+  // ── Location sharing toggle ──────────────────────────────────────────────
   @Patch('me/location-sharing')
-  async setLocationSharing(
-    @Request() req: any,
-    @Body('enabled') enabled: boolean,
-  ) {
-    return this.usersService.setLocationSharing(req.user.userId, enabled);
+  setLocationSharing(@CurrentUser() user: AuthUser, @Body() dto: SetLocationSharingDto) {
+    return this.usersService.setLocationSharing(user.userId, dto.enabled);
   }
 
-  // ── Update roles/designations (admin only) ─────────────────────────────
+  // ── Update roles/designations (admin only) ───────────────────────────────
   @Patch(':id/roles')
   @Roles(Role.ADMIN)
-  async updateRolesAndDesignations(
-    @Param('id') id: string,
-    @Body('roles') roles?: Role[],
-    @Body('designations') designations?: string[],
+  updateRolesAndDesignations(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateRolesDto,
   ) {
-    return this.usersService.updateRolesAndDesignations(id, roles, designations);
+    return this.usersService.updateRolesAndDesignations(user, id, dto);
   }
 }

@@ -1,58 +1,58 @@
-import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { extractBearerToken } from '../../common/bearer';
+import { SupabaseAdminService } from '../../common/supabase-admin.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { createClient } from '@supabase/supabase-js';
+import type { AuthUser } from '../auth-user';
 
+/**
+ * Validates the Supabase access token, loads the app profile (roles,
+ * designations) and enforces `isActive`. Deliberately logs nothing: tokens and
+ * e-mail addresses must never reach the logs.
+ */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  private supabase;
-  constructor(private prisma: PrismaService) {
-    this.supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
-  }
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly supabase: SupabaseAdminService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest();
-    const authHeader = request.headers.authorization;
-    
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      throw new UnauthorizedException('Missing token');
-    }
-    
-    const token = authHeader.split(' ')[1];
-    console.log("JWT Auth Guard: Checking token", token.substring(0, 10) + "...");
-    
-    // Verify token directly with Supabase
-    const { data: { user }, error } = await this.supabase.auth.getUser(token);
-    
-    if (error || !user) {
-      console.log("Supabase getUser error:", error);
-      throw new UnauthorizedException(error?.message || 'Invalid token');
-    }
-    
-    console.log("Supabase Auth Success, finding user DB record for ID:", user.id);
-    
-    // Fetch public profile to get roles
+    const request = context
+      .switchToHttp()
+      .getRequest<{ headers: Record<string, unknown>; user?: AuthUser }>();
+
+    const token = extractBearerToken(request.headers.authorization);
+    if (!token) throw new UnauthorizedException('Missing token');
+
+    const identity = await this.supabase.verifyAccessToken(token);
+
     const dbUser = await this.prisma.user.findUnique({
-      where: { id: user.id }
+      where: { id: identity.id },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        roles: true,
+        designations: true,
+        isActive: true,
+      },
     });
-    
-    if (!dbUser) {
-      console.log("User not found in DB for ID:", user.id);
-      throw new UnauthorizedException('User not found in DB');
-    }
-    
-    console.log("JwtAuthGuard Success:", dbUser.email);
-    
+    if (!dbUser) throw new UnauthorizedException('User profile not found');
+    if (!dbUser.isActive) throw new UnauthorizedException('Account is deactivated');
+
     request.user = {
       userId: dbUser.id,
       email: dbUser.email,
+      name: dbUser.name,
       roles: dbUser.roles,
       designations: dbUser.designations,
       isActive: dbUser.isActive,
     };
-    
     return true;
   }
 }

@@ -8,27 +8,41 @@ This document details the critical user and system workflows across the applicat
 
 ```mermaid
 stateDiagram-v2
-    [*] --> REPORTED: Citizen submits report
-    REPORTED --> ASSIGNED: Round-Robin matches Coordinator
-    ASSIGNED --> ACCEPTED: Coordinator accepts task
+    [*] --> ASSIGNED: Reported, round-robin picks a coordinator
+    [*] --> REPORTED: Reported, no coordinator available
+    REPORTED --> ASSIGNED: Assigned by hand
+    ASSIGNED --> ACCEPTED: Assignee accepts
+    ASSIGNED --> IN_PROGRESS: Assignee starts right away
     ACCEPTED --> IN_PROGRESS: Work begins on-site
-    IN_PROGRESS --> RESOLVED: Work completed with photo
-    RESOLVED --> VERIFIED: Supervisor/Admin inspects & verifies
-    VERIFIED --> CLOSED: Issue finalized & archived
-    CLOSED --> [*]
+    ACCEPTED --> RESOLVED: Work completed
+    IN_PROGRESS --> RESOLVED: Work completed
+    RESOLVED --> VERIFIED: Supervisor/Admin verifies
+    RESOLVED --> CLOSED: Supervisor/Admin closes
+    VERIFIED --> CLOSED: Supervisor/Admin closes
+    RESOLVED --> IN_PROGRESS: Reopened
+    VERIFIED --> IN_PROGRESS: Verification overturned
 
-    ASSIGNED --> ESCALATED: Exceeds 2 hours unresolved
-    IN_PROGRESS --> ESCALATED: Exceeds 2 hours unresolved
-    ESCALATED --> IN_PROGRESS: Manager intervenes & reassigns
-    REPORTED --> REJECTED: Invalid or duplicate submission
+    REPORTED --> ESCALATED: Overdue
+    ASSIGNED --> ESCALATED: Overdue
+    ACCEPTED --> ESCALATED: Overdue
+    IN_PROGRESS --> ESCALATED: Overdue
+    ESCALATED --> IN_PROGRESS: Work resumes
+    ESCALATED --> RESOLVED: Work completed
+    ESCALATED --> ASSIGNED: Reassigned
+
+    REPORTED --> REJECTED: Supervisor/Admin rejects
+    CLOSED --> [*]
+    REJECTED --> [*]
 ```
+
+To keep the diagram readable, two things are left out: a supervisor or admin can reject any item that is still open, and open items can be reassigned, which returns them to `ASSIGNED`. `BR-ISSUE-02` and `BR-ISSUE-06` in [`BUSINESS_RULES.md`](BUSINESS_RULES.md) say exactly who may do what. Every live event below goes only to the people who may see the issue (`BR-COMMS-03`).
 
 ### Steps & State Changes
 
 1. **Step 1: Incident Creation (`REPORTED` / `ASSIGNED`)**
    - **Trigger:** Citizen opens `/report`, captures device GPS coordinates, enters title and description, and optionally attaches a photo.
-   - **System Logic:** Backend checks for active `STAFF` with `COORDINATOR` designation. Assigns the next in round-robin order and marks status `ASSIGNED`. If no coordinator exists, status is `REPORTED`.
-   - **Side Effects:** Emits `issue:new` via WebSocket; pushes notification to coordinator.
+   - **System Logic:** Backend checks for active `STAFF` with `COORDINATOR` designation. Assigns the next in round-robin order and marks status `ASSIGNED` (`BR-ISSUE-01`). If no coordinator exists, status is `REPORTED`.
+   - **Side Effects:** Emits `issue:new`; notifies the coordinator, or every supervisor and admin if there is none. The photo is uploaded in a second request; if it is refused, the report still exists and the page says so.
 
 2. **Step 2: Task Acceptance (`ACCEPTED`)**
    - **Trigger:** Assigned coordinator receives notification and clicks "Accept".
@@ -40,18 +54,18 @@ stateDiagram-v2
    - **Side Effects:** Emits `issue:updated`.
 
 4. **Step 4: Resolution Submission (`RESOLVED`)**
-   - **Trigger:** Coordinator completes work, uploads resolution photo via `POST /issues/:id/attachments`, and marks status `RESOLVED`.
+   - **Trigger:** Coordinator completes work, optionally uploads a resolution photo via `POST /issues/:id/attachments`, and marks status `RESOLVED`.
    - **System Logic:** Updates `resolvedAt = now()`.
    - **Side Effects:** Emits `issue:updated`.
 
 5. **Step 5: Supervisory Verification (`VERIFIED`)**
-   - **Trigger:** Supervisor or Admin reviews the resolution photo and marks the ticket `VERIFIED`.
+   - **Trigger:** Supervisor or Admin reviews the work and marks the ticket `VERIFIED`, or sends it back to `IN_PROGRESS`.
    - **Permission Check:** If requester is not `SUPERVISOR` or `ADMIN`, request is rejected with `403 Forbidden`.
    - **System Logic:** Updates `verifiedAt = now()`.
    - **Side Effects:** Emits `issue:updated`.
 
 6. **Step 6: Final Closure (`CLOSED`)**
-   - **Trigger:** Issue is archived and marked `CLOSED`.
+   - **Trigger:** Supervisor or Admin marks the issue `CLOSED`. Nothing can be changed after that.
    - **System Logic:** Updates `closedAt = now()`.
 
 ---
@@ -64,43 +78,47 @@ sequenceDiagram
     participant Cron as Escalation Engine (Cron every 30m)
     participant DB as Prisma / Postgres
     participant WS as Socket.io Gateway
-    actor Manager as Reporting Manager
+    actor Manager as Managers, or supervisors and admins
 
     Cron->>Cron: Fires at scheduled 30-minute interval
-    Cron->>DB: Finds issues WHERE createdAt < (now - 2 hrs) AND status NOT IN [RESOLVED, CLOSED, ESCALATED, REJECTED]
-    DB-->>Cron: Returns overdue issues with assigned staff & managers
-    loop For each overdue issue
-        Cron->>DB: Updates issue status to ESCALATED
-        Cron->>DB: Creates notification for direct manager
-        Cron->>WS: Emits notification:new to user:managerId
-        Cron->>WS: Emits issue:updated globally
-        WS-->>Manager: Real-time escalation toast appears on UI
+    Cron->>DB: Finds open issues created over 2 hours ago and open tasks past their deadline
+    DB-->>Cron: Returns them with the assignee's active managers
+    loop For each overdue item
+        Cron->>DB: Sets ESCALATED if the status is still the same, and writes the audit record
+        Cron->>WS: Emits issue:updated to the people who may see it
+        Cron->>DB: Creates a notification for every recipient
+        Cron->>WS: Emits notification:new to each recipient
+        WS-->>Manager: Notification appears in the web app
     end
 ```
+
+The recipients are the assignee's active direct managers. If there are none, or nobody is assigned, they are all active supervisors and admins (`BR-ESCALATE-02`).
 
 ---
 
 ## 3. Workflow: Real-Time Field Personnel Tracking
 
-1. **Activation:** Field staff member logs into web application.
+1. **Activation:** Field staff member signs in and turns on location sharing. Nothing is accepted while it is off.
 2. **Geolocation Subscription:** Next.js application subscribes to `navigator.geolocation.watchPosition`.
 3. **Emit Telemetry:** Browser continuously emits Socket.io event:
    ```json
    "location:update": { "lat": 28.6139, "lng": 77.2090, "accuracy": 5 }
    ```
 4. **Relay & Storage:**
-   - Server relays coordinates to `managers_of:<userId>` and `all_locations`.
-   - Server writes a historical record to `LocationHistory` table.
-5. **Visualization:** Supervisors on `/` or `/map` see the staff marker update in real-time on the MapLibre canvas without page reloads.
+   - Server relays coordinates to `managers_of:<userId>` and `all_locations`, at most once every 2 seconds per person.
+   - Server writes a historical record to `LocationHistory` table, at most once every 15 seconds per person.
+5. **Visualization:** Direct managers and admins see the marker move on the dashboard (`/`) without page reloads. The `/map` page does not show staff yet (`ISSUE-21`).
 
 ---
 
 ## 4. Workflow: WebRTC Encrypted Voice/Video Calling
 
-1. **Initiate:** User clicks "Call" or "Video Call" on a team member in `/team` or `/calls`.
-2. **Setup Call Record:** Web client calls `POST /calls/initiate`. Backend creates a `Call` row with `status: RINGING`.
-3. **Ring Recipient:** Backend emits `call:incoming` to `user:<recipientId>`.
-4. **Acceptance:** Recipient clicks "Accept". Recipient's browser emits `call:accept`.
-5. **Signaling Exchange:** Both browsers generate local SDP offers/answers and ICE candidates, streaming them through `call:signal` over Socket.io.
-6. **P2P Audio/Video Stream:** Once candidates match via Google STUN, audio/video media streams peer-to-peer directly between browsers.
-7. **Termination:** Either party clicks "End Call". The browser calls `PATCH /calls/:id/status` `{ status: "ENDED" }`, closes media tracks, and resets UI state.
+This is what happens today. Calls ring and can be answered and ended, but **no sound or picture gets through yet** (`ISSUE-20`).
+
+1. **Initiate:** User clicks "Call" or "Video Call" on a person, for example in `/team` or `/calls`. The browser asks for the microphone (and camera).
+2. **Ring Recipient:** The caller's browser sends an SDP offer through `call:signal`. The server checks that the two may call each other (`BR-COMMS-02`), adds the caller's name and relays it to `user:<recipientId>`.
+3. **Acceptance:** Recipient clicks "Accept". Their browser sends its SDP answer through `call:signal`, then `call:accept`.
+4. **Connection:** Both browsers should now exchange ICE candidates and connect directly. They drop their own candidates instead, so the connection is never made.
+5. **Termination:** Declining or ending the call sends `call:reject`. Both browsers release the microphone and camera.
+
+The API can also record calls (`POST /calls/initiate`, `PATCH /calls/:id/status`, `GET /calls`). The web app does not use these endpoints yet, so there is no call history.

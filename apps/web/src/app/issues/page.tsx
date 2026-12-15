@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { fetchAPI } from "@/lib/api";
+import { upsertIssue } from "@/lib/issueList";
 import { useSocket } from "@/components/SocketProvider";
 import { 
   AlertCircle, 
@@ -38,25 +39,22 @@ export default function IssuesPage() {
   useEffect(() => {
     if (!socket || !isConnected) return;
     
-    const handleIssueNew = (issue: any) => {
+    const handleIssueChanged = (issue: any) => {
       if (issue.type === 'TASK') return;
-      setIssues(prev => [issue, ...prev.filter(i => i.id !== issue.id)]);
+      setIssues(prev => upsertIssue(prev, issue));
     };
-    const handleIssueUpdated = (issue: any) => {
-      if (issue.type === 'TASK') return;
-      setIssues(prev => prev.map(i => i.id === issue.id ? issue : i));
-    };
-    const handleIssueDeleted = (data: { id: string }) => {
-      setIssues(prev => prev.filter(i => i.id !== data.id));
+    // Deleted, or reassigned to someone else so that this user may no longer see it.
+    const handleIssueDeleted = (issueId: string) => {
+      setIssues(prev => prev.filter(i => i.id !== issueId));
     };
 
-    socket.on('issue:new', handleIssueNew);
-    socket.on('issue:updated', handleIssueUpdated);
+    socket.on('issue:new', handleIssueChanged);
+    socket.on('issue:updated', handleIssueChanged);
     socket.on('issue:deleted', handleIssueDeleted);
 
     return () => {
-      socket.off('issue:new', handleIssueNew);
-      socket.off('issue:updated', handleIssueUpdated);
+      socket.off('issue:new', handleIssueChanged);
+      socket.off('issue:updated', handleIssueChanged);
       socket.off('issue:deleted', handleIssueDeleted);
     };
   }, [socket, isConnected]);
@@ -97,6 +95,7 @@ export default function IssuesPage() {
       loadIssues();
     } catch (err: any) {
       console.error("Failed to update priority", err);
+      alert("Failed to update priority: " + err.message);
     }
   }
 

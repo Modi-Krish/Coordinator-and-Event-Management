@@ -27,7 +27,7 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
 ## 3. Major Implemented Features
 
 ### 3.1 Live Geospatial Incident & Staff Tracking
-- Interactive MapLibre GL map visualizes issue pins and active staff GPS markers.
+- The dashboard shows issue pins, and staff who are sharing their position, on a MapLibre GL map. The separate `/map` page does not draw a real map yet and starts without staff (`ISSUE-21`).
 - Coordinates are emitted over WebSockets and rendered in real-time.
 - Local MapLibre web worker prevents CORS errors when running locally or on edge CDNs.
 
@@ -37,20 +37,21 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
 
 ### 3.3 Strict Hierarchical Role-Based Security
 - **Verification Gate:** Only users with `SUPERVISOR` or `ADMIN` roles can transition an issue from `RESOLVED` to `VERIFIED`.
-- **IDOR Protection:** Citizens cannot modify tickets reported by or assigned to others.
+- **Object-Level Access:** Nobody can open or change an issue outside their scope; the API answers as if it did not exist (`BR-ISSUE-03`).
 - **Hierarchical Reporting:** Managers oversee subordinates through explicit `UserRelationship` links (`DIRECT_REPORT`).
 
 ### 3.4 SLA Escalation Engine
 - A periodic cron job runs every 30 minutes.
-- Unresolved issues remaining open for over 2 hours are transitioned to `ESCALATED`.
-- WebSocket notifications and database records are instantly pushed to the assignee's direct manager.
+- Issues still open 2 hours after creation, and tasks past their deadline, are transitioned to `ESCALATED`.
+- The assignee's direct managers are notified, or all supervisors and admins when there are none.
 
 ### 3.5 WebRTC Voice & Video Communications
 - Peer-to-peer browser-based calling powered by Google STUN servers.
 - Socket.io acts as the signaling channel for SDP offers, answers, and ICE candidate exchanges.
+- **Current state:** calls ring and can be accepted, declined and hung up, but carry no sound or picture yet (`ISSUE-20`).
 
 ### 3.6 Media Attachment Pipeline
-- Photos and attachments submitted with issue reports are stored locally via `LocalStorageService` into `/uploads` and served statically.
+- Photos and videos are checked by content, stored on local disk via `LocalStorageService`, and served only through signed links that expire (`BR-ISSUE-09`).
 
 ---
 
@@ -62,7 +63,7 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
   - Real-time location streaming and WebSocket notification push.
   - Video/audio signaling and call state tracking.
   - Hierarchical user management and team assignments.
-  - Automated ticket escalation after 2 hours of inactivity.
+  - Automated escalation of issues still open after 2 hours and of overdue tasks.
 - **Out of Scope (Current Implementation):**
   - External SMS or third-party email gateways (all notifications are in-app WebSockets).
   - AWS S3 or Cloudflare R2 file storage (uploads use the local filesystem).
@@ -72,8 +73,8 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
 
 ## 5. Technology Stack Summary
 
-- **Frontend:** Next.js 16 (App Router), React 19, Tailwind CSS v4, MapLibre GL v6, Lucide React, Framer Motion.
-- **Backend:** NestJS 12, Node.js runtime, Express platform adapter, Socket.io, Multer, Passport-JWT.
+- **Frontend:** Next.js 16 (App Router), React 19, Tailwind CSS v4, MapLibre GL v6, Lucide React.
+- **Backend:** NestJS 12, Node.js 22.12 or newer, Express platform adapter, Socket.io.
 - **Persistence:** PostgreSQL, Prisma ORM v5, Supabase Auth.
 - **Hosting / Deploy:** Render Web Service blueprint (`render.yaml`) for API; Vercel/Node for Web.
 
@@ -83,12 +84,13 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
 
 | Feature Module | Implementation Status | Evidence / Verification |
 | :--- | :--- | :--- |
-| **Authentication (Supabase + JWT)** | Fully Implemented | `apps/api/src/auth/auth.service.ts` |
+| **Authentication (Supabase)** | Working; no token refresh (`ISSUE-08`), sign-up page or password reset (`ISSUE-10`) | `apps/api/src/auth/auth.service.ts` |
 | **Issue Creation & Auto Round-Robin** | Fully Implemented | `apps/api/src/issues/issues.service.ts:reportIssue` |
-| **Issue Verification Access Gate** | Fully Implemented | `apps/api/src/issues/issues.service.ts:updateIssueStatus` |
-| **Live Map & Staff Tracking** | Fully Implemented | `apps/web/src/app/map/page.tsx` & `realtime.gateway.ts` |
-| **WebRTC Audio/Video Comms** | Fully Implemented | `apps/web/src/components/CallProvider.tsx` |
+| **Status Rules & Verification Gate** | Fully Implemented | `apps/api/src/issues/issue-workflow.ts` |
+| **Object-Level Access** | Fully Implemented | `apps/api/src/auth/authorization.service.ts:getIssueVisibilityFilter` |
+| **Live Map & Staff Tracking** | Partial: the API side works, the `/map` page does not (`ISSUE-21`, `ISSUE-22`) | `apps/web/src/app/map/page.tsx` & `realtime.gateway.ts` |
+| **WebRTC Audio/Video Comms** | Partial: calls ring but carry no sound or picture (`ISSUE-20`) | `apps/web/src/components/CallProvider.tsx` |
 | **30-Min SLA Escalation Cron** | Fully Implemented | `apps/api/src/escalation/escalation.service.ts` |
-| **Audit Logging Schema** | Schema Implemented | `apps/api/prisma/schema.prisma:AuditLog` |
+| **Audit Logging** | Working for issue and account changes; no screen to read it (`PLAN-02`) | `apps/api/prisma/schema.prisma:AuditLog` |
 | **S3 Cloud Storage** | Architecture Interface Defined | `apps/api/src/storage/storage.interface.ts` (uses LocalStorage) |
-| **Automated End-to-End Test Suite** | Partially Implemented | Vitest unit test passes; e2e file exists in `apps/api/test/` |
+| **Automated Tests** | API unit, HTTP and socket tests with fakes; no database or browser tests in the repository (`ISSUE-13`) | `apps/api/src/**/*.spec.ts` |

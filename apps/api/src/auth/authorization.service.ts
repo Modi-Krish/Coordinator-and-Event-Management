@@ -1,6 +1,8 @@
 import { Injectable, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { Role } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
+import type { AuthUser } from './auth-user';
+import type { IssueActor } from '../issues/issue-workflow';
 
 /**
  * AuthorizationService
@@ -146,8 +148,8 @@ export class AuthorizationService {
   async canViewIssue(user: any, issue: any): Promise<boolean> {
     if (!issue) return false;
 
-    // Admin/Supervisor — full visibility
-    if (this.isSupervisorOrAdmin(user)) return true;
+    // Admin/Supervisor/Manager — full visibility (same rule as getIssueVisibilityFilter)
+    if (this.isSupervisorOrAdmin(user) || this.hasDesignation(user, 'MANAGER')) return true;
 
     // Reporter or direct assignee
     if (issue.reportedById === user.userId) return true;
@@ -239,5 +241,102 @@ export class AuthorizationService {
   // ─────────────────────────────────────────────────────────────────────────
   canVerifyIssue(user: any): boolean {
     return this.isSupervisorOrAdmin(user);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // getIssueVisibilityFilter — THE visibility rule for issues.
+  //
+  // Used by list, detail, history, attachments, dashboard stats. (The realtime
+  // audience in RealtimeGateway.emitIssueEvent mirrors it.) Returns `null`
+  // when the user may see every issue, otherwise a Prisma `where` fragment to
+  // AND into the query. Reading an issue outside this filter is a 404.
+  //
+  //   SUPERVISOR / ADMIN / MANAGER designation → everything
+  //   FACULTY / INTERN / CORE → own reported + own assigned + direct reports' assigned
+  //   other STAFF             → own reported + own assigned
+  //   everyone else           → own reported
+  // ─────────────────────────────────────────────────────────────────────────
+  async getIssueVisibilityFilter(user: AuthUser): Promise<Prisma.IssueWhereInput | null> {
+    if (this.isSupervisorOrAdmin(user) || this.hasDesignation(user, 'MANAGER')) {
+      return null;
+    }
+
+    if (this.hasDesignation(user, 'FACULTY', 'INTERN', 'CORE')) {
+      const relations = await this.prisma.userRelationship.findMany({
+        where: { managerUserId: user.userId },
+        select: { subordinateUserId: true },
+      });
+      const subordinateIds = relations.map((r) => r.subordinateUserId);
+      return {
+        OR: [
+          { assignedToId: user.userId },
+          { reportedById: user.userId },
+          ...(subordinateIds.length > 0 ? [{ assignedToId: { in: subordinateIds } }] : []),
+        ],
+      };
+    }
+
+    if (user.roles?.includes(Role.STAFF)) {
+      return { OR: [{ assignedToId: user.userId }, { reportedById: user.userId }] };
+    }
+
+    return { reportedById: user.userId };
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // resolveIssueActors — how is `user` related to this issue?
+  // Feeds the status transition table (issues/issue-workflow.ts).
+  // ─────────────────────────────────────────────────────────────────────────
+  async resolveIssueActors(
+    user: AuthUser,
+    issue: { reportedById: string; assignedToId: string | null },
+  ): Promise<Set<IssueActor>> {
+    const actors = new Set<IssueActor>();
+
+    if (this.isSupervisorOrAdmin(user)) actors.add('SUPERVISOR');
+    if (issue.reportedById === user.userId) actors.add('REPORTER');
+    if (issue.assignedToId && issue.assignedToId === user.userId) actors.add('ASSIGNEE');
+
+    if (
+      issue.assignedToId &&
+      issue.assignedToId !== user.userId &&
+      this.hasDesignation(user, 'MANAGER', 'FACULTY', 'INTERN', 'CORE') &&
+      (await this.isSubordinate(user.userId, issue.assignedToId))
+    ) {
+      actors.add('MANAGER');
+    }
+
+    return actors;
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Calling policy (default — confirm with product):
+  //   SUPERVISOR / ADMIN / MANAGER designation → any active user
+  //   FACULTY / INTERN / CORE                  → their direct reports and their own managers
+  //   everyone else                            → only their own direct managers
+  // ─────────────────────────────────────────────────────────────────────────
+  async canInitiateCall(caller: AuthUser, targetUserId: string): Promise<boolean> {
+    if (caller.userId === targetUserId) return false;
+    if (this.isSupervisorOrAdmin(caller) || this.hasDesignation(caller, 'MANAGER')) return true;
+    if (
+      this.hasDesignation(caller, 'FACULTY', 'INTERN', 'CORE') &&
+      (await this.isSubordinate(caller.userId, targetUserId))
+    ) {
+      return true;
+    }
+    // The target is one of the caller's own managers.
+    return this.isSubordinate(targetUserId, caller.userId);
+  }
+
+  /** WebRTC signalling is allowed in both directions of an allowed call. */
+  async canSignal(
+    caller: AuthUser,
+    target: { id: string; roles: Role[]; designations: string[] },
+  ): Promise<boolean> {
+    if (await this.canInitiateCall(caller, target.id)) return true;
+    return this.canInitiateCall(
+      { userId: target.id, roles: target.roles, designations: target.designations },
+      caller.userId,
+    );
   }
 }

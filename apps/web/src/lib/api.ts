@@ -46,6 +46,14 @@ export function getAttachmentUrl(fileUrl?: string | null): string {
   return `${API_URL}${cleanPath}`;
 }
 
+/**
+ * File types the API accepts (it checks the content, not the name), so the file
+ * picker does not offer files that would be refused. Keep in step with
+ * ALLOWED_DECLARED_MIME in apps/api/src/storage/upload-validation.ts.
+ */
+export const ATTACHMENT_ACCEPT =
+  'image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm';
+
 export async function uploadIssueAttachment(issueId: string, file: File) {
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
   const formData = new FormData();

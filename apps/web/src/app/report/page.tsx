@@ -2,12 +2,13 @@
 
 import { useState, useRef } from "react";
 import { Camera, MapPin, AlertCircle, Upload, CheckCircle2 } from "lucide-react";
-import { fetchAPI } from "@/lib/api";
+import { ATTACHMENT_ACCEPT, fetchAPI, uploadIssueAttachment } from "@/lib/api";
 
 export default function ReportIssue() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [uploadWarning, setUploadWarning] = useState("");
   const [location, setLocation] = useState<{lat: number, lng: number} | null>(null);
   const [isLocating, setIsLocating] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -70,20 +71,14 @@ export default function ReportIssue() {
         })
       });
 
-      // Upload file if selected
+      // The report is already saved at this point. If the file is refused (type,
+      // size, …) say so, rather than failing the report or claiming it all worked.
       if (file && issueRes.id) {
-        const formData = new FormData();
-        formData.append('file', file);
-        
-        // Cannot use JSON fetchAPI for FormData, doing raw fetch
-        const token = localStorage.getItem('token');
-        await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/issues/${issueRes.id}/attachments`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`
-          },
-          body: formData
-        });
+        try {
+          await uploadIssueAttachment(issueRes.id, file);
+        } catch (err) {
+          setUploadWarning((err as Error).message || "The file could not be uploaded");
+        }
       }
 
       setIsSuccess(true);
@@ -105,8 +100,16 @@ export default function ReportIssue() {
         <p className="text-[#94A3B8] font-mono text-[11px] mb-6 sm:mb-8 uppercase tracking-wide leading-relaxed">
           Your issue has been successfully added to the ledger and assigned to a coordinator. You will be notified once it is verified.
         </p>
-        <button 
-          onClick={() => setIsSuccess(false)}
+        {uploadWarning && (
+          <p
+            role="alert"
+            className="text-xs font-mono text-red-400 bg-red-500/10 p-2.5 rounded-lg border border-red-500/20 mb-6 text-left"
+          >
+            Your report was saved, but the file was not attached: {uploadWarning}. You can add a photo by opening the issue on the Issues page.
+          </p>
+        )}
+        <button
+          onClick={() => { setIsSuccess(false); setUploadWarning(""); }}
           className="btn-outline w-full min-h-[44px]"
         >
           Report Another Issue
@@ -182,7 +185,7 @@ export default function ReportIssue() {
                 type="file" 
                 ref={fileInputRef} 
                 className="hidden" 
-                accept="image/*,video/*"
+                accept={ATTACHMENT_ACCEPT}
                 onChange={(e) => {
                   if (e.target.files && e.target.files[0]) {
                     setFile(e.target.files[0]);

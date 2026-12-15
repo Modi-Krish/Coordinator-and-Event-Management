@@ -23,7 +23,8 @@ This document records the architectural and design decisions established in this
 - **Context:** Secure password hashing, MFA, and token issuance are complex and risk-prone to manage entirely in-house, but rich relational models (roles, designations, team hierarchy) are required for domain logic.
 - **Decision:** Delegate authentication and password validation to Supabase GoTrue Auth. Store the public user profile, roles, and hierarchy in the PostgreSQL `User` table keyed by the Supabase UUID (`authData.user.id`). Validate sessions via Passport JWT strategy against `SUPABASE_JWT_SECRET`.
 - **Alternatives Considered:** Full custom bcrypt + JWT in NestJS, NextAuth.js.
-- **Consequences:** Eliminates password storage vulnerabilities; requires synchronization between Supabase user creation and PostgreSQL public profile creation.
+- **Amended 2026-12-15:** the Passport strategy was never actually used for requests and has been removed. `JwtAuthGuard` asks Supabase to validate each token (`auth.getUser`) and then loads the profile, so deactivating an account takes effect on the next request. Local verification with the project's public keys is planned to remove that round trip (`ISSUE-07`).
+- **Consequences:** Eliminates password storage vulnerabilities; requires synchronization between Supabase user creation and PostgreSQL public profile creation (if the profile cannot be written, the new Supabase user is removed again).
 - **Affected Modules:** `AuthModule`, `UsersModule`.
 
 ---
@@ -34,6 +35,7 @@ This document records the architectural and design decisions established in this
 - **Status:** Accepted
 - **Context:** The platform requires instant notification delivery, live GPS tracking, and low-latency WebRTC signaling alongside traditional CRUD operations.
 - **Decision:** Implement Socket.io via `@nestjs/websockets` and `@nestjs/platform-socket.io`. Restrict HTTP controllers to CRUD mutations and trigger WebSocket broadcasts (`issue:new`, `issue:updated`, `location:update`) within domain service methods.
+- **Amended 2026-12-15:** events are sent only to the rooms of people who may see the data, and only after the transaction has committed; the original global broadcast sent every issue to every client. Browsers authenticate through the handshake `auth` payload.
 - **Alternatives Considered:** Server-Sent Events (SSE), standard WebSocket (`ws`), polling.
 - **Consequences:** Provides out-of-the-box room routing (`user:*`, `role:*`, `managers_of:*`), automatic reconnects, and seamless WebRTC signaling transport.
 - **Affected Modules:** `RealtimeModule`, `IssuesModule`, `CallsModule`, `NotificationsModule`.
@@ -46,6 +48,7 @@ This document records the architectural and design decisions established in this
 - **Status:** Accepted
 - **Context:** Citizen reports often arrive without prior knowledge of which coordinator is on duty, causing tickets to languish in unassigned queues.
 - **Decision:** Automatically dispatch newly reported issues (`type === 'ISSUE'`) to active `STAFF` members holding the `COORDINATOR` designation using round-robin sequence based on the last assigned issue.
+- **Amended 2026-12-15:** the order comes from the `RoundRobinCursor` row, not from the last issue. Picking the coordinator, moving the cursor and creating the issue happen in one transaction under a PostgreSQL advisory lock, so simultaneous reports are spread evenly (30 at once on 3 coordinators gave 10 each).
 - **Alternatives Considered:** Manual manager dispatch, geographic nearest-neighbor dispatch.
 - **Consequences:** Instant task assignment without managerial bottlenecks; equal workload distribution across field staff.
 - **Affected Modules:** `IssuesModule`.
@@ -70,6 +73,31 @@ This document records the architectural and design decisions established in this
 - **Status:** Accepted
 - **Context:** The platform needs file attachment storage for issue photos. Local disk storage is easiest for development and free-tier single-node deployments, but cloud storage is required for horizontal scaling.
 - **Decision:** Define an abstract interface `IStorageService` and inject it using a DI token `STORAGE_SERVICE`. Provide `LocalStorageService` saving to `/uploads` as the default implementation.
+- **Amended 2026-12-15:** files are no longer served from a public folder; see ADR-008. The folder can be set with `UPLOAD_DIR`.
 - **Alternatives Considered:** Tightly binding Multer disk storage in controller routes.
 - **Consequences:** Allows hot-swapping to an S3 or Google Cloud Storage provider without altering any service logic in `IssuesService`.
+- **Affected Modules:** `StorageModule`, `IssuesModule`.
+
+---
+
+## ADR-007: One Rule for Who Sees an Issue, One Table for How It Moves
+
+- **Date:** December 2026
+- **Status:** Accepted
+- **Context:** the list, detail, history, upload and realtime code each had their own idea of who may see an issue, or none, so any signed-in user could read any issue by its id. Status changes were unrestricted except for `VERIFIED`, so a reporter could close their own issue and skip verification.
+- **Decision:** `AuthorizationService.getIssueVisibilityFilter` is the only visibility rule. Every read and write goes through it, and the socket audience mirrors it. An issue someone may not see answers `404`, the same as one that does not exist, so ids reveal nothing. `issue-workflow.ts` holds the only table of legal status changes and who may make them. Each change is written only if the status is still the one that was checked.
+- **Alternatives Considered:** per-endpoint checks (how the gaps arose), `403` for invisible issues (confirms that the id exists), PostgreSQL row-level security (the API connects with one privileged role).
+- **Consequences:** a new endpoint is safe if it uses the filter. Any change to the rule must also be made in `RealtimeGateway.issueAudience`.
+- **Affected Modules:** `AuthModule`, `IssuesModule`, `RealtimeModule`.
+
+---
+
+## ADR-008: Attachments Through Signed, Expiring Links
+
+- **Date:** December 2026
+- **Status:** Accepted
+- **Context:** evidence photos were publicly readable by anyone who had the address, forever. An `<img>` tag cannot send an `Authorization` header, so simply requiring sign-in would have broken the photos.
+- **Decision:** the API adds an expiry time and an HMAC signature to each attachment link when it returns an issue to someone who may see it. `GET /uploads/…` serves the file only with a valid signature (one hour by default). Uploads are accepted by their content, not their name, and stored under a generated name.
+- **Alternatives Considered:** cookie sessions, downloading every image with `fetch`, S3 presigned URLs (the same idea; they will replace this when `PLAN-01` is built).
+- **Consequences:** links stop working after an hour and the page must reload the issue to get new ones. Anyone who is given a link can open it until it expires. Production needs `UPLOAD_URL_SECRET`.
 - **Affected Modules:** `StorageModule`, `IssuesModule`.

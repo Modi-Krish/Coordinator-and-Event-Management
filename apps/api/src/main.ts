@@ -1,6 +1,5 @@
 import * as dotenv from 'dotenv';
 import * as path from 'path';
-import * as fs from 'fs';
 
 // Pre-load environment variables from all possible locations
 dotenv.config();
@@ -8,9 +7,12 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 dotenv.config({ path: path.resolve(process.cwd(), 'apps/api/.env') });
 
+import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { configureApp } from './app.config';
 import { AppModule } from './app.module';
+import { validateEnvironment } from './common/env';
 
 // Polyfill BigInt serialization for Prisma BigInt fields
 (BigInt.prototype as any).toJSON = function () {
@@ -18,32 +20,28 @@ import { AppModule } from './app.module';
 };
 
 async function bootstrap() {
-  if (!process.env.DATABASE_URL) {
-    throw new Error('FATAL ERROR: DATABASE_URL is not defined in the environment.');
-  }
-  if (!process.env.JWT_SECRET) {
-    throw new Error('FATAL ERROR: JWT_SECRET is not defined in the environment.');
-  }
+  const logger = new Logger('Bootstrap');
+
+  // Fail fast, and say exactly which variable (by name) is missing.
+  for (const warning of validateEnvironment()) logger.warn(warning);
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  app.enableCors();
-  
-  function getUploadDir(): string {
-    const rootApiUploads = path.join(process.cwd(), 'apps', 'api', 'uploads');
-    if (fs.existsSync(path.join(process.cwd(), 'apps', 'api'))) {
-      return rootApiUploads;
-    }
-    return path.join(process.cwd(), 'uploads');
-  }
 
-  const uploadDir = getUploadDir();
-  if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir, { recursive: true });
-  }
+  // trust proxy, helmet, the CORS allow-list and the global ValidationPipe.
+  configureApp(app);
 
-  app.useStaticAssets(uploadDir, {
-    prefix: '/uploads/',
-  });
-  await app.listen(process.env.PORT ?? 3001);
+  // Let in-flight requests finish and Prisma disconnect on SIGTERM (deploys).
+  app.enableShutdownHooks();
+
+  const port = process.env.PORT ?? 3001;
+  await app.listen(port);
+  logger.log(`API listening on port ${port}`);
 }
-void bootstrap();
+
+bootstrap().catch((err: unknown) => {
+  // Names of missing configuration, or the startup error — never secret values.
+  new Logger('Bootstrap').error(
+    `Fatal startup error: ${err instanceof Error ? err.message : String(err)}`,
+  );
+  process.exit(1);
+});

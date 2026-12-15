@@ -4,6 +4,47 @@ This changelog records verified software modifications, architectural milestones
 
 ---
 
+## [1.4.0] — 2026-12-15
+
+### Security and Correctness Hardening
+- **Summary:** Fixes the critical findings of the December 2026 audit: missing permission checks, live updates that could not work in a browser, missing input checks, public and unlimited uploads, an escalation job that damaged finished work, and credentials in the repository. The database schema is unchanged.
+- **Still Open for the Owner:** the leaked Supabase keys and database password must be replaced (`OPS-01` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)); this release cannot do that. `OPS-02` and `OPS-03` must be done before deploying.
+- **What Changes for Clients of the API:**
+  - An issue the caller may not see answers `404` on every route (`BR-ISSUE-03`).
+  - Status changes must follow `BR-ISSUE-02`: `409` for a step that does not exist or a status that changed in the meantime, `403` for the wrong person. Reporters can no longer resolve or close their own issues.
+  - Finished issues cannot be assigned, nor can anything be assigned to people who are inactive or not staff (`BR-ISSUE-06`).
+  - Invalid input answers `400` with a message per field instead of `500`. Unknown properties are dropped, so `POST /issues` always creates an `ISSUE`.
+  - Attachment links are signed and expire after an hour. Only JPEG, PNG, GIF, WebP, MP4, MOV and WebM files up to 15 MB are accepted, at most 20 per issue.
+  - `POST /users` is limited to supervisors and admins, creates an account that can sign in, and returns its one-time password once.
+  - Socket clients must send the token in the handshake `auth` payload. They receive events only for issues they may see, and `issue:deleted` also when an issue is reassigned away from them.
+  - Every endpoint has a rate limit and answers `429` above it.
+- **Backend Changes:**
+  - **Permissions:** one visibility rule in `AuthorizationService` for lists, details, history, attachments, statistics and live events. Ownership checks on priority, assignment, deletion, notifications and calls. A policy for who may call whom. Deactivated accounts are refused even with a valid token.
+  - **Status changes:** `issue-workflow.ts` holds every legal step. The change, its history and its audit record are written in one transaction, and only if the status is still the one that was read.
+  - **Round-robin:** choosing the coordinator, moving the cursor and creating the issue are one locked transaction. A deactivated coordinator no longer restarts the rotation.
+  - **Escalation:** verified issues are no longer set back to `ESCALATED`. Unassigned issues are included, and tasks follow their deadline. Alerts reach the assignee's managers; the old query read the relation the wrong way round, so issues of ordinary coordinators never escalated.
+  - **Real time:** sockets are authenticated once, when they connect. Events go to rooms instead of everybody, and only after the transaction has committed. Incoming messages are validated; positions are relayed at most every 2 seconds and stored at most every 15 seconds per person.
+  - **Uploads:** recognised by content, stored under generated names, and served by `FilesController` only with a valid signature.
+  - **Accounts:** registration and account creation are undone completely if one half fails. Nobody except an admin can grant a role at or above their own, and the last active admin cannot be demoted. `GET /users/hierarchy` no longer returns `passwordHash`.
+  - **Platform:** `app.config.ts` (security headers, allowed web origins, validation), `common/env.ts` (a startup check that names every missing setting), `GET /health` and `/health/ready`, a clean shutdown, and no tokens or e-mail addresses in the logs.
+- **Frontend Changes:**
+  - Live updates work: the token travels in the handshake `auth` payload, with polling as a fallback and a retry while Supabase is unavailable.
+  - New, reassigned and deleted items appear and disappear live on the Dashboard, Issues, Tasks and Live Map pages, without duplicates (`upsertIssue`).
+  - A refused photo, status change or priority change is shown instead of ignored, and sign-in errors say what went wrong.
+  - Task deadlines are sent as an exact moment, so they no longer shift by the time-zone difference.
+  - The microphone and camera are switched off when a call is declined, ended by the other side, or cancelled while the browser is still asking for permission.
+  - The demo sign-in buttons, and the password they contained, are gone.
+- **Removed:**
+  - `migrate.js`, a one-off script that gave every migrated account the same password and once contained the service-role key.
+  - `seed.ts`, `quick-seed.js` and `custom-seed.js`: they shared one guessable password, two of them deleted existing data, and none refused to run on production. The guarded `prisma/dev-seed.js` replaces them.
+  - The unused Passport strategy and `DesignationsGuard`, with `bcryptjs`, `@nestjs/jwt`, `@nestjs/passport`, `passport` and `passport-jwt`.
+  - A personal photo that had been committed under `apps/api/uploads/`.
+- **Dependencies Added:** `helmet`, `@nestjs/throttler`, and `socket.io-client` for tests. `apps/api/package.json` now states the Node.js minimum, 22.12; older versions could not start the API before either.
+- **Verification:**
+  - `npm run test -w apps/api` passed 484/484 tests in 20 files (before: 23 in 4).
+  - `npm run lint -w apps/api` reported nothing, and both production builds passed.
+  - One-off checks with a simulated Supabase: 73/73 against a real PostgreSQL, 93/93 in Chrome, 27/27 for start-up with Render's settings.
+
 ## [Unreleased / Recent Iterations] — October 2026
 
 ### Interactive Issue Detail Modal, Full Status Stepper & Evidence Lightbox

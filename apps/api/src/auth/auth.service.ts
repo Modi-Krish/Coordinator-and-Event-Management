@@ -1,91 +1,81 @@
-import { Injectable, UnauthorizedException, ConflictException } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
-import { PrismaService } from '../prisma/prisma.service';
+import { ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { Role } from '@prisma/client';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { isUniqueViolation } from '../common/prisma-errors';
+import { SupabaseAdminService } from '../common/supabase-admin.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { LoginDto } from './dto/login.dto';
+import { RegisterDto } from './dto/register.dto';
 
 @Injectable()
 export class AuthService {
-  private supabase: SupabaseClient;
+  private readonly logger = new Logger(AuthService.name);
 
   constructor(
-    private prisma: PrismaService,
-    private jwtService: JwtService,
-  ) {
-    this.supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    private readonly prisma: PrismaService,
+    private readonly supabase: SupabaseAdminService,
+  ) {}
+
+  /**
+   * Self-registration. The new user is always a CITIZEN/STUDENT — roles are
+   * never taken from the request (BR-AUTH-01). The Supabase identity and the
+   * profile row are created as a unit: if the profile cannot be written the
+   * identity is removed again, so no orphan can sign in without a profile.
+   */
+  async register(dto: RegisterDto) {
+    const existing = await this.prisma.user.findUnique({
+      where: { email: dto.email },
+      select: { id: true },
+    });
+    if (existing) throw new ConflictException('Email already registered');
+
+    const { id } = await this.supabase.createUser({
+      email: dto.email,
+      password: dto.password,
+      emailConfirm: true,
+    });
+
+    try {
+      await this.prisma.user.create({
+        data: {
+          id,
+          email: dto.email,
+          name: dto.name,
+          passwordHash: '', // legacy column; Supabase is the only credential store
+          roles: [Role.CITIZEN],
+          designations: ['STUDENT'],
+        },
+      });
+    } catch (err) {
+      await this.supabase.deleteUser(id);
+      if (isUniqueViolation(err)) throw new ConflictException('Email already registered');
+      throw err;
+    }
+
+    return this.login({ email: dto.email, password: dto.password });
   }
 
-  async register(data: any) {
-    const existingUser = await this.prisma.user.findUnique({
-      where: { email: data.email },
-    });
+  async login(dto: LoginDto) {
+    const session = await this.supabase.signInWithPassword(dto.email, dto.password);
 
-    if (existingUser) {
-      throw new ConflictException('Email already exists');
-    }
+    const user = await this.prisma.user.findUnique({ where: { id: session.userId } });
+    if (!user) throw new UnauthorizedException('User profile not found');
+    if (!user.isActive) throw new UnauthorizedException('Account is deactivated');
 
-    // 1. Create user in Supabase Auth (auth.users)
-    const { data: authData, error } = await this.supabase.auth.admin.createUser({
-      email: data.email,
-      password: data.password,
-      email_confirm: true,
-    });
+    // Best effort: a failed bookkeeping write must not block a valid sign-in.
+    await this.prisma.user
+      .update({ where: { id: user.id }, data: { lastLoginAt: new Date() } })
+      .catch((err: Error) => this.logger.warn(`Could not record last login: ${err.message}`));
 
-    if (error) {
-      throw new ConflictException(error.message);
-    }
-
-    // 2. Create the public profile in our database
-    const _user = await this.prisma.user.create({
-      data: {
-        id: authData.user.id,
-        email: data.email,
-        name: data.name,
-        passwordHash: '', // Deprecated in Supabase migration
-        roles: [Role.CITIZEN],
-        designations: ['STUDENT']
+    return {
+      access_token: session.accessToken,
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        roles: user.roles,
+        designations: user.designations,
+        locationSharingEnabled: user.locationSharingEnabled,
       },
-    });
-
-    return this.login({ email: data.email, password: data.password });
-  }
-
-  async login(userOrData: any) {
-    if (userOrData.email && userOrData.password) {
-      // Authenticate with Supabase
-      const { data: authData, error } = await this.supabase.auth.signInWithPassword({
-        email: userOrData.email,
-        password: userOrData.password,
-      });
-
-      if (error) {
-        throw new UnauthorizedException(error.message);
-      }
-
-      // Fetch our public database profile to get roles
-      const user = await this.prisma.user.findUnique({
-        where: { id: authData.user.id },
-      });
-
-      if (!user) {
-        throw new UnauthorizedException('User profile not found');
-      }
-
-      return {
-        access_token: authData.session.access_token,
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          roles: user.roles,
-          designations: user.designations,
-        }
-      };
-    }
-    
-    throw new UnauthorizedException('Invalid payload');
+    };
   }
 }

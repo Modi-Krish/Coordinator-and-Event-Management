@@ -1,50 +1,39 @@
 import { Injectable } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { getUploadDir } from '../common/env';
 import { IStorageService } from './storage.interface';
-import * as fs from 'fs';
-import * as path from 'path';
 
-function getUploadDir(): string {
-  const rootApiUploads = path.join(process.cwd(), 'apps', 'api', 'uploads');
-  if (fs.existsSync(path.join(process.cwd(), 'apps', 'api'))) {
-    return rootApiUploads;
-  }
-  return path.join(process.cwd(), 'uploads');
-}
+const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
 
 @Injectable()
 export class LocalStorageService implements IStorageService {
-  private readonly uploadDir = getUploadDir();
-
-  constructor() {
-    if (!fs.existsSync(this.uploadDir)) {
-      fs.mkdirSync(this.uploadDir, { recursive: true });
-    }
-  }
+  private readonly uploadDir = path.resolve(getUploadDir());
 
   async uploadFile(file: Express.Multer.File, subPath: string): Promise<string> {
-    const filename = `${Date.now()}-${file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
-    const destinationPath = path.join(this.uploadDir, subPath);
-    
-    if (!fs.existsSync(destinationPath)) {
-      fs.mkdirSync(destinationPath, { recursive: true });
+    const segments = subPath.split('/');
+    if (segments.length === 0 || !segments.every((s) => SAFE_SEGMENT.test(s))) {
+      throw new Error('Invalid storage path');
     }
 
-    const fullPath = path.join(destinationPath, filename);
-    fs.writeFileSync(fullPath, file.buffer);
-    
-    return `/uploads/${subPath}/${filename}`;
+    // Name is generated here; the client-supplied name is never used on disk.
+    const ext = path.extname(file.originalname).toLowerCase();
+    const safeExt = /^\.[a-z0-9]{1,5}$/.test(ext) ? ext : '';
+    const filename = `${Date.now()}-${randomBytes(6).toString('hex')}${safeExt}`;
+
+    const directory = path.join(this.uploadDir, ...segments);
+    await fs.promises.mkdir(directory, { recursive: true });
+    await fs.promises.writeFile(path.join(directory, filename), file.buffer, { flag: 'wx' });
+
+    return `/uploads/${segments.join('/')}/${filename}`;
   }
 
   async deleteFile(fileUrl: string): Promise<void> {
-    // Basic protection against directory traversal
-    if (fileUrl.includes('..')) return;
-    
-    // Convert URL path back to file system path
-    const relativePath = fileUrl.replace(/^\/uploads\//, '');
-    const filePath = path.join(this.uploadDir, relativePath);
-    
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
+    const relative = (fileUrl.split('?')[0] ?? '').replace(/^\/uploads\//, '');
+    const target = path.resolve(this.uploadDir, relative);
+    // Never delete outside the upload root, whatever the stored value says.
+    if (!target.startsWith(this.uploadDir + path.sep)) return;
+    await fs.promises.rm(target, { force: true });
   }
 }

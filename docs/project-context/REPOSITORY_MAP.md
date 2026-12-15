@@ -4,11 +4,13 @@
 
 ```
 realtime-coordinator-system/
-├── .env                              # Root environment variables (Database URLs, JWT secrets)
+├── .env                               # Optional local settings (never committed)
+├── .env.example                       # Template for apps/api/.env and apps/web/.env.local
 ├── .gitignore                         # Root git ignore specification
 ├── AGENTS.md                          # Persistent operating guidelines for AI coding agents
 ├── package.json                       # Root workspace definition (npm workspaces)
 ├── package-lock.json                  # Root npm lockfile
+├── pnpm-lock.yaml                     # Unused second lockfile (ISSUE-30)
 ├── render.yaml                        # Render Cloud deployment blueprint (Free tier node web service)
 ├── apps/
 │   ├── api/                           # NestJS 12 Backend Application
@@ -23,60 +25,75 @@ realtime-coordinator-system/
 
 ```
 apps/api/
-├── .env                               # Local API environment overrides
+├── .env                               # Local settings (never committed; template: root .env.example)
 ├── .oxlintrc.json                     # Oxlint linter rules configuration
 ├── .prettierrc                        # Prettier code formatting rules
 ├── nest-cli.json                      # NestJS CLI build tool configuration
 ├── package.json                       # API package dependencies and run scripts
 ├── tsconfig.json                      # TypeScript compiler configuration
 ├── tsconfig.build.json                # Production build tsconfig
-├── vitest.config.ts                   # Vitest unit test configuration
-├── vitest.config.e2e.ts               # Vitest end-to-end test configuration
-├── migrate.js                         # Legacy migration script (Supabase auth synchronization)
-├── uploads/                           # Local filesystem directory for media attachments (gitignored)
+├── vitest.config.ts                   # Test configuration (src/**/*.spec.ts)
+├── vitest.setup.ts                    # Silences log output during tests
+├── vitest.config.e2e.ts               # Configuration of the old e2e suite (do not run it, ISSUE-13)
+├── uploads/                           # Stored attachments (gitignored; move it with UPLOAD_DIR)
 │
 ├── prisma/
 │   ├── schema.prisma                  # Complete PostgreSQL Prisma schema definition
-│   ├── seed.ts                        # Development database seeding script
-│   ├── quick-seed.js                  # Quick user upsert seed script
-│   └── custom-seed.js                 # Supabase Admin user sync and seed script
+│   └── dev-seed.js                    # Development seed: adds missing example accounts, deletes nothing
 │
-├── test/
-│   ├── app.e2e-spec.ts                # E2E NestJS starter test
-│   └── security-workflow.e2e-spec.ts  # Role injection, IDOR, and verification workflow test
+├── test/                              # Old e2e suite: writes to the project in .env (ISSUE-13)
+│   ├── app.e2e-spec.ts
+│   └── security-workflow.e2e-spec.ts
 │
 └── src/
-    ├── main.ts                        # API runtime entrypoint (Express setup, static uploads, port)
+    ├── main.ts                        # Entry point: checks the environment, starts and stops the API
+    ├── app.config.ts                  # Security headers, CORS, proxy trust, global validation
     ├── app.module.ts                  # Root dependency injection container
-    ├── app.controller.ts              # Root healthcheck controller
+    ├── app.controller.ts              # GET /, GET /health, GET /health/ready
     ├── app.service.ts                 # Root service
-    ├── app.controller.spec.ts         # Controller unit test (Vitest)
+    ├── http-security.spec.ts          # Whole HTTP pipeline: auth, validation, rate limits, uploads
+    │
+    ├── common/                        # Shared building blocks
+    │   ├── common.module.ts           # Provides the Supabase client to every module
+    │   ├── env.ts                     # All settings, their defaults and the startup check
+    │   ├── supabase-admin.service.ts  # The only Supabase client
+    │   ├── app-throttler.guard.ts     # Rate limits per user or IP
+    │   ├── bearer.ts                  # Reads the token from a header
+    │   ├── designations.ts            # Known designations and who may grant them
+    │   ├── prisma-errors.ts           # Recognises a duplicate-value error
+    │   └── transforms.ts              # Text clean-up for request classes
     │
     ├── auth/                          # Authentication & Security Module
     │   ├── auth.module.ts             # Auth dependency injection
     │   ├── auth.controller.ts         # POST /auth/register, POST /auth/login
-    │   ├── auth.service.ts            # Supabase GoTrue Auth client logic
-    │   ├── jwt.strategy.ts            # Passport JWT validation strategy
-    │   ├── decorators/
-    │   │   └── roles.decorator.ts     # @Roles(...) metadata decorator
+    │   ├── auth.service.ts            # Registration and sign-in through Supabase
+    │   ├── auth-user.ts               # Shape of the signed-in user
+    │   ├── authorization.service.ts   # Who may see, update, assign, locate and call whom
+    │   ├── dto/                       # login.dto.ts, register.dto.ts
+    │   ├── decorators/                # @CurrentUser(), @Roles(...)
     │   └── guards/
-    │       ├── jwt-auth.guard.ts      # Bearer token verification guard
+    │       ├── jwt-auth.guard.ts      # Token check, profile, isActive
     │       └── roles.guard.ts         # RBAC role verification guard
     │
     ├── issues/                        # Core Incident & Task Management
     │   ├── issues.module.ts           # Issues module definition
     │   ├── issues.controller.ts       # REST endpoints for issues & attachments
-    │   └── issues.service.ts          # Round-robin dispatch, status transitions, uploads
+    │   ├── issues.service.ts          # Round-robin, assignment, status, attachments, deletion
+    │   ├── issue-workflow.ts          # Legal status changes and who may make them
+    │   ├── issue-presenter.ts         # Response shape, signed attachment links
+    │   └── dto/                       # report-issue.dto.ts, issue-actions.dto.ts
     │
     ├── users/                         # User Hierarchy & Team Module
     │   ├── users.module.ts            # Users module definition
-    │   ├── users.controller.ts        # GET /users/team, GET /users/hierarchy, POST /users
-    │   └── users.service.ts           # Hierarchy traversal & user creation logic
+    │   ├── users.controller.ts        # Team, hierarchy, locations, account creation, roles
+    │   ├── users.service.ts           # Hierarchy queries & user creation logic
+    │   └── dto/                       # users.dto.ts
     │
-    ├── calls/                         # WebRTC Call State Tracking
+    ├── calls/                         # Call records (REST; not used by the web app yet)
     │   ├── calls.module.ts            # Calls module definition
-    │   ├── calls.controller.ts        # POST /calls/initiate, PATCH /calls/:id/status
-    │   └── calls.service.ts           # Call record creation & WS signaling trigger
+    │   ├── calls.controller.ts        # POST /calls/initiate, PATCH /calls/:id/status, GET /calls
+    │   ├── calls.service.ts           # Call records, calling policy, legal call states
+    │   └── dto/                       # calls.dto.ts
     │
     ├── notifications/                 # In-App Notifications
     │   ├── notifications.module.ts    # Notifications module definition
@@ -85,22 +102,29 @@ apps/api/
     │
     ├── escalation/                    # Background Escalation Engine
     │   ├── escalation.module.ts       # Escalation module definition
-    │   └── escalation.service.ts      # 30-min cron job for 2-hour unresolved tickets
+    │   └── escalation.service.ts      # 30-min cron job for overdue issues and tasks
     │
     ├── realtime/                      # WebSocket & WebRTC Gateway
     │   ├── realtime.module.ts         # Realtime module definition
-    │   ├── realtime.gateway.ts        # Socket.io gateway, room routing, signaling
-    │   └── ws-auth.guard.ts           # WebSocket connection authentication guard
+    │   ├── realtime.gateway.ts        # Handshake auth, rooms, event audiences, signaling
+    │   ├── payloads.ts                # Checks incoming socket messages
+    │   ├── ws-auth.guard.ts           # Refuses messages without a verified user
+    │   └── realtime.integration.spec.ts # Gateway tested over a real socket connection
     │
-    ├── storage/                       # File Storage Abstraction
+    ├── storage/                       # File Storage
     │   ├── storage.module.ts          # Storage module definition
     │   ├── storage.interface.ts       # IStorageService contract & token
-    │   └── local-storage.service.ts   # Local filesystem storage implementation
+    │   ├── local-storage.service.ts   # Local filesystem storage implementation
+    │   ├── upload-validation.ts       # Size limit, file types recognised by content
+    │   ├── attachment-url.service.ts  # Signed, expiring links
+    │   └── files.controller.ts        # GET /uploads/issues/:issueId/:filename
     │
     └── prisma/                        # Database Service Provider
         ├── prisma.module.ts           # Prisma module definition
         └── prisma.service.ts          # Global PrismaClient lifecycle provider
 ```
+
+Unit tests (`*.spec.ts`) sit next to the file they test and are left out of the tree, except the two that cover a whole layer.
 
 ---
 
@@ -108,7 +132,7 @@ apps/api/
 
 ```
 apps/web/
-├── .env.local                         # Local frontend environment variables (API URL, Supabase)
+├── .env.local                         # Local frontend setting: NEXT_PUBLIC_API_URL
 ├── eslint.config.mjs                  # ESLint flat config
 ├── next.config.ts                     # Next.js 16 compiler options
 ├── package.json                       # Frontend dependencies and scripts
@@ -132,20 +156,24 @@ apps/web/
     │   ├── team/
     │   │   └── page.tsx               # Team member directory, direct reports, add user modal
     │   ├── calls/
-    │   │   └── page.tsx               # WebRTC dialer, active audio/video call panel
+    │   │   └── page.tsx               # Contact list and dialer (no call history yet)
     │   ├── map/
-    │   │   └── page.tsx               # Fullscreen live GIS incident and personnel map
+    │   │   └── page.tsx               # Issue and staff positions (a plain box, not a map yet)
     │   └── landing/
     │       └── page.tsx               # High-fidelity glassmorphism marketing & showcase page
     │
     ├── components/                    # Reusable Client Components
-    │   ├── AuthProvider.tsx           # Authentication state, login form, demo credentials
+    │   ├── AuthProvider.tsx           # Authentication state, sign-in form
+    │   ├── IssueDetailModal.tsx       # Issue details, status steps, photos, history
+    │   ├── LocationSharingControl.tsx # Starts and stops sharing the user's position
     │   ├── Sidebar.tsx                # Primary navigation sidebar & live notification drawer
     │   ├── SocketProvider.tsx         # Socket.io client connection and state wrapper
     │   └── CallProvider.tsx           # WebRTC peer connection manager, audio/video modal
     │
     └── lib/                           # Utility & API Libraries
-        ├── api.ts                     # fetchAPI wrapper with Bearer token injection
+        ├── api.ts                     # fetchAPI wrapper, attachment upload and links
+        ├── issueList.ts               # Adds or replaces an issue in a list on live events
+        ├── useCurrentUser.ts          # Signed-in user and role checks (display only)
         └── utils.ts                   # Styling utilities (clsx, tailwind-merge)
 ```
 

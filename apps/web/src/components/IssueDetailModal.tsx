@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef, useCallback } from "react";
-import { fetchAPI, getAttachmentUrl, uploadIssueAttachment } from "@/lib/api";
+import { ATTACHMENT_ACCEPT, fetchAPI, getAttachmentUrl, uploadIssueAttachment } from "@/lib/api";
 import { useSocket } from "@/components/SocketProvider";
 import { useCall } from "@/components/CallProvider";
 import {
@@ -122,7 +122,7 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
     const handleIssueDeleted = (data: { id: string } | string) => {
       const deletedId = typeof data === "string" ? data : data.id;
       if (deletedId === issueId) {
-        alert("This issue has been deleted.");
+        alert("This issue is no longer available to you. It was deleted or reassigned.");
         onClose();
         onUpdated?.();
       }
@@ -695,7 +695,7 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
                       <input
                         type="file"
                         ref={fileInputRef}
-                        accept="image/*,video/*"
+                        accept={ATTACHMENT_ACCEPT}
                         className="hidden"
                         onChange={handleFileUpload}
                       />
@@ -735,7 +735,8 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
                     {issue.attachments.map((att: any, idx: number) => {
                       const fullUrl = getAttachmentUrl(att.fileUrl);
                       const isImage = !att.mimeType || att.mimeType.startsWith("image/");
-                      const fileName = att.fileUrl?.split("/").pop() || `Photo #${idx + 1}`;
+                      // fileUrl is a signed link: leave the signature out of the caption.
+                      const fileName = att.fileUrl?.split("?")[0].split("/").pop() || `Photo #${idx + 1}`;
                       const formattedSize = formatFileSize(att.fileSize);
                       const uploaderName = att.uploadedBy?.name || "Reporter";
 

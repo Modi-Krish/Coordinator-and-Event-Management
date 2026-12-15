@@ -1,577 +1,424 @@
 import {
-  Injectable,
-  NotFoundException,
+  BadRequestException,
+  ConflictException,
   ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
 } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
-import { IssueStatus, Role, IssueType, Priority } from '@prisma/client';
+import { IssueStatus, IssueType, Priority, Prisma, Role } from '@prisma/client';
+import type { AuthUser } from '../auth/auth-user';
+import { AuthorizationService } from '../auth/authorization.service';
+import { getUploadMaxBytes } from '../common/env';
 import { NotificationsService } from '../notifications/notifications.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
-import { Inject } from '@nestjs/common';
+import { AttachmentUrlService } from '../storage/attachment-url.service';
 import { STORAGE_SERVICE } from '../storage/storage.interface';
 import type { IStorageService } from '../storage/storage.interface';
-import { AuthorizationService } from '../auth/authorization.service';
+import { validateUpload } from '../storage/upload-validation';
+import type { CreateTaskDto, ReportIssueDto } from './dto/report-issue.dto';
+import type {
+  AssignIssueDto,
+  ListIssuesQueryDto,
+  UpdatePriorityDto,
+  UpdateStatusDto,
+} from './dto/issue-actions.dto';
+import { ISSUE_DETAIL_INCLUDE, ISSUE_LIST_INCLUDE, presentIssue } from './issue-presenter';
+import {
+  ASSIGNABLE_STATUSES,
+  TERMINAL_STATUSES,
+  assertTransition,
+  timestampPatch,
+} from './issue-workflow';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 const COORDINATOR_POOL_KEY = 'global';
+/** Hard ceiling on list responses until cursor pagination lands. */
+const MAX_LIST_ROWS = 500;
+const MAX_ATTACHMENTS_PER_ISSUE = 20;
+const ASSIGNABLE_ROLES: Role[] = [Role.STAFF, Role.SUPERVISOR, Role.ADMIN];
+/** Statuses in which the reporter may still withdraw (delete) their own report. */
+const REPORTER_DELETABLE_STATUSES: IssueStatus[] = [
+  IssueStatus.REPORTED,
+  IssueStatus.RECEIVED,
+  IssueStatus.ASSIGNED,
+];
+const TX_OPTIONS = { maxWait: 5_000, timeout: 10_000 } as const;
+
+/** The minimum an authorisation / state-machine decision needs about an issue. */
+const ISSUE_CORE_SELECT = {
+  id: true,
+  title: true,
+  type: true,
+  status: true,
+  priority: true,
+  reportedById: true,
+  assignedToId: true,
+  restrictToRole: true,
+  startedAt: true,
+} satisfies Prisma.IssueSelect;
+
+type IssueCore = Prisma.IssueGetPayload<{ select: typeof ISSUE_CORE_SELECT }>;
 
 @Injectable()
 export class IssuesService {
+  private readonly logger = new Logger(IssuesService.name);
+
   constructor(
-    private prisma: PrismaService,
-    private notificationsService: NotificationsService,
-    private realtimeGateway: RealtimeGateway,
-    private authorizationService: AuthorizationService,
-    @Inject(STORAGE_SERVICE) private storageService: IStorageService,
+    private readonly prisma: PrismaService,
+    private readonly notificationsService: NotificationsService,
+    private readonly realtimeGateway: RealtimeGateway,
+    private readonly authorizationService: AuthorizationService,
+    @Inject(STORAGE_SERVICE) private readonly storageService: IStorageService,
+    private readonly attachmentUrls: AttachmentUrlService,
   ) {}
 
   // ─────────────────────────────────────────────────────────────────────────
-  // Round-Robin: Atomic, persistent, concurrency-safe coordinator assignment
-  //
-  // Uses a DB transaction with upsert on RoundRobinCursor to ensure only one
-  // coordinator is selected even under concurrent requests.
+  // Shared helpers
   // ─────────────────────────────────────────────────────────────────────────
-  private async getNextCoordinatorRoundRobin(): Promise<string | null> {
-    return this.prisma.$transaction(async (tx) => {
-      // 1. Lock the cursor row (upsert creates it if missing)
-      const cursor = await tx.roundRobinCursor.upsert({
-        where: { poolKey: COORDINATOR_POOL_KEY },
-        update: {},
-        create: { poolKey: COORDINATOR_POOL_KEY, lastAssigneeId: null },
-      });
 
-      // 2. Fetch all eligible (active) coordinators, stable order
-      const coordinators = await tx.user.findMany({
-        where: {
-          roles: { has: Role.STAFF },
-          designations: { has: 'COORDINATOR' },
-          isActive: true,
-        },
-        orderBy: { id: 'asc' },
-        select: { id: true },
-      });
-
-      if (coordinators.length === 0) return null;
-
-      // 3. Determine next index
-      const lastId = cursor.lastAssigneeId;
-      const lastIdx = lastId
-        ? coordinators.findIndex((c) => c.id === lastId)
-        : -1;
-      const nextIdx = (lastIdx + 1) % coordinators.length;
-      const nextCoordinatorId = coordinators[nextIdx].id;
-
-      // 4. Update cursor atomically
-      await tx.roundRobinCursor.update({
-        where: { poolKey: COORDINATOR_POOL_KEY },
-        data: { lastAssigneeId: nextCoordinatorId },
-      });
-
-      return nextCoordinatorId;
-    });
+  private present<T extends { attachments?: Array<{ fileUrl: string; fileSize: bigint | null }> }>(
+    issue: T,
+  ) {
+    return presentIssue(issue, this.attachmentUrls);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // reportIssue
-  //
-  // Mechanism A: Student/Citizen reports → auto round-robin to coordinator.
-  // Mechanism B: Authorized user reports with explicit assignedToId → direct assign.
-  // ─────────────────────────────────────────────────────────────────────────
-  async reportIssue(user: any, data: any) {
-    let assigneeId: string | null = data.assignedToId ?? null;
-    const type = data.type || IssueType.ISSUE;
-    let assignmentMethod: string | null = null;
-
-    // ── Mechanism B: Direct assignment (by authorized role) ──────────────
-    if (assigneeId) {
-      // TASK type: enforce task assignment authorization
-      if (type === IssueType.TASK) {
-        await this.authorizationService.canAssignTask(user, assigneeId);
-      } else {
-        // ISSUE type direct assignment
-        await this.authorizationService.canAssignIssue(user, assigneeId);
-      }
-      assignmentMethod = 'DIRECT';
-    }
-
-    // ── Mechanism A: Auto round-robin for unassigned ISSUE reports ──────
-    if (!assigneeId && type === IssueType.ISSUE) {
-      assigneeId = await this.getNextCoordinatorRoundRobin();
-      if (assigneeId) {
-        assignmentMethod = 'ROUND_ROBIN';
-      }
-    }
-
-    const status = assigneeId ? IssueStatus.ASSIGNED : IssueStatus.REPORTED;
-
-    const issue = await this.prisma.issue.create({
-      data: {
-        title: data.title,
-        description: data.description,
-        locationLat: data.locationLat,
-        locationLng: data.locationLng,
-        address: data.address,
-        cityId: data.cityId,
-        wardId: data.wardId,
-        category: data.category,
-        priority: data.priority || Priority.MEDIUM,
-        deadline: data.deadline ? new Date(data.deadline) : undefined,
-        reportedById: user.userId,
-        assignedToId: assigneeId,
-        status,
-        type,
-        restrictToRole: data.restrictToRole || null,
-      },
-      include: {
-        reportedBy: { select: { id: true, name: true, designations: true } },
-        assignedTo: { select: { id: true, name: true, designations: true } },
-      },
-    });
-
-    // ── Write initial status history ──────────────────────────────────────
-    await this.prisma.issueStatusHistory.create({
-      data: {
-        issueId: issue.id,
-        changedById: user.userId,
-        oldStatus: null,
-        newStatus: status,
-        remarks: assigneeId
-          ? `Issue created and ${assignmentMethod === 'ROUND_ROBIN' ? 'auto-' : ''}assigned.`
-          : 'Issue reported, awaiting assignment.',
-        newAssigneeId: assigneeId,
-        assignmentMethod,
-      },
-    });
-
-    // ── Notify assigned coordinator ───────────────────────────────────────
-    if (assigneeId) {
-      await this.notificationsService.createNotification({
-        recipientId: assigneeId,
-        type: 'ISSUE_ASSIGNED',
-        title: 'New Issue Assigned',
-        message: `A new issue "${issue.title}" has been assigned to you.`,
-        referenceType: 'ISSUE',
-        referenceId: issue.id,
-      });
-    } else {
-      // No coordinator available — notify supervisors
-      await this.notifySupervisorsOfUnassignedIssue(issue, user.userId);
-    }
-
-    // ── Broadcast real-time ───────────────────────────────────────────────
-    this.realtimeGateway.server.emit('issue:new', issue);
-
-    // ── Audit log ─────────────────────────────────────────────────────────
-    await this.prisma.auditLog.create({
-      data: {
-        action: 'ISSUE_CREATED',
-        entityType: 'ISSUE',
-        entityId: issue.id,
-        actorId: user.userId,
-        newValues: { assigneeId, assignmentMethod, status },
-      },
-    });
-
-    return issue;
+  /** `where` that restricts any issue query to what `user` may see. */
+  private async visibleWhere(
+    user: AuthUser,
+    extra: Prisma.IssueWhereInput = {},
+  ): Promise<Prisma.IssueWhereInput> {
+    const filter = await this.authorizationService.getIssueVisibilityFilter(user);
+    return filter ? { AND: [extra, filter] } : extra;
   }
 
-  private async notifySupervisorsOfUnassignedIssue(issue: any, _reportedById: string) {
-    // Find all SUPERVISOR/ADMIN users to notify
-    const supervisors = await this.prisma.user.findMany({
-      where: {
-        OR: [
-          { roles: { has: Role.SUPERVISOR } },
-          { roles: { has: Role.ADMIN } },
-        ],
-        isActive: true,
-      },
-      select: { id: true },
-    });
-
-    for (const supervisor of supervisors) {
-      await this.notificationsService.createNotification({
-        recipientId: supervisor.id,
-        type: 'ISSUE_UNASSIGNED',
-        title: 'Issue Needs Assignment',
-        message: `Issue "${issue.title}" has no eligible coordinator. Manual assignment required.`,
-        referenceType: 'ISSUE',
-        referenceId: issue.id,
-      });
-    }
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // Direct / Manual Issue Assignment (PATCH /issues/:id/assign)
-  // ─────────────────────────────────────────────────────────────────────────
-  async assignIssue(user: any, issueId: string, assigneeId: string, remarks?: string) {
-    const issue = await this.getIssueById(issueId);
-
-    await this.authorizationService.canAssignIssue(user, assigneeId);
-
-    const previousAssigneeId = issue.assignedToId;
-
-    const updated = await this.prisma.issue.update({
-      where: { id: issueId },
-      data: {
-        assignedToId: assigneeId,
-        status: IssueStatus.ASSIGNED,
-      },
-      include: {
-        reportedBy: { select: { id: true, name: true } },
-        assignedTo: { select: { id: true, name: true } },
-      },
-    });
-
-    // Record in history with assignment tracking
-    await this.prisma.issueStatusHistory.create({
-      data: {
-        issueId,
-        changedById: user.userId,
-        oldStatus: issue.status as IssueStatus,
-        newStatus: IssueStatus.ASSIGNED,
-        remarks: remarks ?? 'Manually assigned by authorized supervisor.',
-        previousAssigneeId,
-        newAssigneeId: assigneeId,
-        assignmentMethod: 'MANUAL_REASSIGN',
-      },
-    });
-
-    // Notify new assignee
-    await this.notificationsService.createNotification({
-      recipientId: assigneeId,
-      type: 'ISSUE_ASSIGNED',
-      title: 'Issue Directly Assigned to You',
-      message: `Issue "${updated.title}" has been directly assigned to you by a supervisor.`,
-      referenceType: 'ISSUE',
-      referenceId: issueId,
-    });
-
-    // Notify previous assignee if there was one
-    if (previousAssigneeId && previousAssigneeId !== assigneeId) {
-      await this.notificationsService.createNotification({
-        recipientId: previousAssigneeId,
-        type: 'ISSUE_REASSIGNED',
-        title: 'Issue Reassigned',
-        message: `Issue "${updated.title}" has been reassigned away from you.`,
-        referenceType: 'ISSUE',
-        referenceId: issueId,
-      });
-    }
-
-    await this.prisma.auditLog.create({
-      data: {
-        action: 'ISSUE_ASSIGNED',
-        entityType: 'ISSUE',
-        entityId: issueId,
-        actorId: user.userId,
-        oldValues: { assigneeId: previousAssigneeId },
-        newValues: { assigneeId, assignmentMethod: 'MANUAL_REASSIGN' },
-      },
-    });
-
-    this.realtimeGateway.server.emit('issue:updated', updated);
-    return updated;
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // getIssues — role-aware visibility
-  // ─────────────────────────────────────────────────────────────────────────
-  async getIssues(user: any, type?: IssueType) {
-    let where: any = {};
-    if (type) where.type = type;
-
-    const isSupervisorOrAdmin =
-      user.roles?.includes(Role.SUPERVISOR) || user.roles?.includes(Role.ADMIN);
-    const designations: string[] = (user.designations ?? []).map((d: string) =>
-      d.toUpperCase(),
-    );
-
-    if (isSupervisorOrAdmin || designations.includes('MANAGER')) {
-      // Full visibility
-    } else if (designations.some((d) => ['FACULTY', 'INTERN', 'CORE'].includes(d))) {
-      // See issues assigned to self OR to subordinates
-      const subordinateIds = await this.prisma.userRelationship
-        .findMany({
-          where: { managerUserId: user.userId },
-          select: { subordinateUserId: true },
-        })
-        .then((rels) => rels.map((r) => r.subordinateUserId));
-
-      where.OR = [
-        { assignedToId: user.userId },
-        { reportedById: user.userId },
-        ...(subordinateIds.length > 0
-          ? [{ assignedToId: { in: subordinateIds } }]
-          : []),
-      ];
-    } else if (user.roles?.includes(Role.STAFF)) {
-      // STAFF (Coordinator): only see own assigned issues + reported
-      where.OR = [
-        { assignedToId: user.userId },
-        { reportedById: user.userId },
-      ];
-    } else {
-      // CITIZEN / STUDENT: only own reported issues
-      where.reportedById = user.userId;
-    }
-
-    return this.prisma.issue.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        reportedBy: { select: { id: true, name: true, designations: true, phone: true } },
-        assignedTo: { select: { id: true, name: true, designations: true, phone: true } },
-        attachments: {
-          include: {
-            uploadedBy: { select: { id: true, name: true, designations: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-        },
-      },
-    });
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // getIssueById
-  // ─────────────────────────────────────────────────────────────────────────
-  async getIssueById(issueId: string) {
-    const issue = await this.prisma.issue.findUnique({
-      where: { id: issueId },
-      include: {
-        attachments: {
-          include: {
-            uploadedBy: { select: { id: true, name: true, designations: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-        },
-        history: {
-          orderBy: { createdAt: 'asc' },
-          include: { changedBy: { select: { id: true, name: true, designations: true } } },
-        },
-        reportedBy: { select: { id: true, name: true, designations: true, phone: true } },
-        assignedTo: { select: { id: true, name: true, designations: true, phone: true } },
-      },
+  /**
+   * Loads an issue the user may see, or 404s. "Not visible" and "does not
+   * exist" are deliberately indistinguishable so ids cannot be probed.
+   */
+  private async findVisibleCore(user: AuthUser, issueId: string): Promise<IssueCore> {
+    const issue = await this.prisma.issue.findFirst({
+      where: await this.visibleWhere(user, { id: issueId }),
+      select: ISSUE_CORE_SELECT,
     });
     if (!issue) throw new NotFoundException('Issue not found');
     return issue;
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // updateIssueStatus
-  // ─────────────────────────────────────────────────────────────────────────
-  async updateIssueStatus(user: any, issueId: string, status: IssueStatus, remarks?: string) {
-    const issue = await this.getIssueById(issueId);
-
-    // Authorization check
-    await this.authorizationService.canUpdateIssue(user, issue);
-
-    // Role restriction on issue
-    if (
-      issue.restrictToRole &&
-      !user.roles?.includes(issue.restrictToRole) &&
-      !user.roles?.includes(Role.ADMIN)
-    ) {
-      throw new ForbiddenException(
-        `This task is restricted to ${issue.restrictToRole} level`,
-      );
+  /** Side effects that must never turn a committed write into an HTTP error. */
+  private async afterCommit(label: string, work: () => Promise<unknown>): Promise<void> {
+    try {
+      await work();
+    } catch (err) {
+      this.logger.error(`${label} failed after commit: ${(err as Error).message}`);
     }
-
-    // Verification gate: SUPERVISOR or ADMIN only
-    if (
-      status === IssueStatus.VERIFIED &&
-      !this.authorizationService.canVerifyIssue(user)
-    ) {
-      throw new ForbiddenException('Only supervisors or admins can verify issues');
-    }
-
-    const oldStatus = issue.status;
-
-    const updatedIssue = await this.prisma.issue.update({
-      where: { id: issueId },
-      data: {
-        status,
-        ...(status === IssueStatus.ACCEPTED && { acceptedAt: new Date() }),
-        ...(status === IssueStatus.IN_PROGRESS && { startedAt: new Date() }),
-        ...(status === IssueStatus.RESOLVED && { resolvedAt: new Date() }),
-        ...(status === IssueStatus.VERIFIED && { verifiedAt: new Date() }),
-        ...(status === IssueStatus.CLOSED && { closedAt: new Date() }),
-      },
-      include: {
-        reportedBy: { select: { id: true, name: true } },
-        assignedTo: { select: { id: true, name: true } },
-      },
-    });
-
-    // Record history
-    await this.prisma.issueStatusHistory.create({
-      data: {
-        issueId,
-        changedById: user.userId,
-        oldStatus,
-        newStatus: status,
-        remarks,
-      },
-    });
-
-    // Notify relevant parties
-    await this.sendStatusChangeNotifications(updatedIssue, user, status);
-
-    // Audit log
-    await this.prisma.auditLog.create({
-      data: {
-        action: 'STATUS_CHANGED',
-        entityType: 'ISSUE',
-        entityId: issueId,
-        actorId: user.userId,
-        oldValues: { status: oldStatus },
-        newValues: { status },
-      },
-    });
-
-    this.realtimeGateway.server.emit('issue:updated', updatedIssue);
-    return updatedIssue;
   }
 
-  private async sendStatusChangeNotifications(issue: any, actor: any, newStatus: IssueStatus) {
-    const recipientIds = new Set<string>();
-
-    // Always notify reporter and assignee (unless they're the actor)
-    if (issue.reportedById && issue.reportedById !== actor.userId) {
-      recipientIds.add(issue.reportedById);
+  private async assertAssignable(userId: string): Promise<void> {
+    const assignee = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, isActive: true, roles: true },
+    });
+    if (!assignee) throw new NotFoundException('Assignee not found');
+    if (!assignee.isActive) throw new BadRequestException('Assignee account is deactivated');
+    if (!assignee.roles.some((role) => ASSIGNABLE_ROLES.includes(role))) {
+      throw new BadRequestException('Issues can only be assigned to staff members');
     }
-    if (issue.assignedToId && issue.assignedToId !== actor.userId) {
-      recipientIds.add(issue.assignedToId);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Round-robin: next active COORDINATOR after the persisted cursor.
+  //
+  // Must run inside the transaction that creates the issue. A transaction-level
+  // advisory lock serialises concurrent reports (READ COMMITTED alone does not),
+  // and the cursor only advances if the issue insert commits with it. The pick
+  // is "first id greater than the last assignee, wrapping" so a deactivated
+  // last assignee does not restart the rotation.
+  // ─────────────────────────────────────────────────────────────────────────
+  private async pickNextCoordinator(tx: Prisma.TransactionClient): Promise<string | null> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${COORDINATOR_POOL_KEY}))`;
+
+    const coordinators = await tx.user.findMany({
+      where: {
+        roles: { has: Role.STAFF },
+        designations: { has: 'COORDINATOR' },
+        isActive: true,
+      },
+      select: { id: true },
+    });
+    if (coordinators.length === 0) return null;
+
+    const ids = coordinators.map((c) => c.id).sort();
+    const cursor = await tx.roundRobinCursor.findUnique({
+      where: { poolKey: COORDINATOR_POOL_KEY },
+    });
+    const last = cursor?.lastAssigneeId ?? null;
+    const next = (last ? ids.find((id) => id > last) : undefined) ?? ids[0];
+
+    await tx.roundRobinCursor.upsert({
+      where: { poolKey: COORDINATOR_POOL_KEY },
+      update: { lastAssigneeId: next },
+      create: { poolKey: COORDINATOR_POOL_KEY, lastAssigneeId: next },
+    });
+    return next;
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // reportIssue / createTask
+  //
+  // Mechanism A: citizen/student reports an ISSUE → auto round-robin.
+  // Mechanism B: an authorised user supplies assignedToId → direct assignment.
+  // ─────────────────────────────────────────────────────────────────────────
+  async reportIssue(user: AuthUser, dto: ReportIssueDto) {
+    return this.createRecord(user, dto, IssueType.ISSUE);
+  }
+
+  async createTask(user: AuthUser, dto: CreateTaskDto) {
+    const designations = (user.designations ?? []).map((d) => d.toUpperCase());
+    if (
+      (designations.includes('COORDINATOR') ||
+        designations.includes('STUDENT') ||
+        user.roles?.includes(Role.CITIZEN)) &&
+      dto.assignedToId
+    ) {
+      throw new ForbiddenException('Coordinators cannot assign tasks to others.');
+    }
+    return this.createRecord(user, dto, IssueType.TASK);
+  }
+
+  private async createRecord(
+    user: AuthUser,
+    dto: ReportIssueDto & Partial<Pick<CreateTaskDto, 'restrictToRole'>>,
+    type: IssueType,
+  ) {
+    let assigneeId: string | null = dto.assignedToId ?? null;
+    let assignmentMethod: 'DIRECT' | 'ROUND_ROBIN' | null = null;
+
+    if (assigneeId) {
+      if (type === IssueType.TASK) {
+        await this.authorizationService.canAssignTask(user, assigneeId);
+      } else {
+        await this.authorizationService.canAssignIssue(user, assigneeId);
+      }
+      await this.assertAssignable(assigneeId);
+      assignmentMethod = 'DIRECT';
     }
 
-    const notifTypes: Partial<Record<IssueStatus, string>> = {
-      [IssueStatus.ACCEPTED]: 'ISSUE_ACCEPTED',
-      [IssueStatus.RESOLVED]: 'ISSUE_RESOLVED',
-      [IssueStatus.ESCALATED]: 'ISSUE_ESCALATED',
-      [IssueStatus.VERIFIED]: 'ISSUE_VERIFIED',
-    };
+    const issue = await this.prisma.$transaction(async (tx) => {
+      if (!assigneeId && type === IssueType.ISSUE) {
+        assigneeId = await this.pickNextCoordinator(tx);
+        if (assigneeId) assignmentMethod = 'ROUND_ROBIN';
+      }
 
-    const notifType = notifTypes[newStatus] ?? 'ISSUE_UPDATED';
-    const titleMap: Partial<Record<IssueStatus, string>> = {
-      [IssueStatus.ACCEPTED]: 'Issue Accepted',
-      [IssueStatus.RESOLVED]: 'Issue Resolved',
-      [IssueStatus.ESCALATED]: 'Issue Escalated',
-      [IssueStatus.VERIFIED]: 'Issue Verified',
-    };
-    const title = titleMap[newStatus] ?? 'Issue Status Updated';
+      const status = assigneeId ? IssueStatus.ASSIGNED : IssueStatus.REPORTED;
 
-    for (const recipientId of recipientIds) {
+      const created = await tx.issue.create({
+        data: {
+          title: dto.title,
+          description: dto.description,
+          category: dto.category,
+          priority: dto.priority ?? Priority.MEDIUM,
+          locationLat: dto.locationLat,
+          locationLng: dto.locationLng,
+          address: dto.address,
+          deadline: dto.deadline ? new Date(dto.deadline) : undefined,
+          reportedById: user.userId,
+          assignedToId: assigneeId,
+          status,
+          type,
+          // Only tasks can be locked to a role level; a citizen report never is.
+          restrictToRole: type === IssueType.TASK ? (dto.restrictToRole ?? null) : null,
+        },
+        include: ISSUE_LIST_INCLUDE,
+      });
+
+      await tx.issueStatusHistory.create({
+        data: {
+          issueId: created.id,
+          changedById: user.userId,
+          oldStatus: null,
+          newStatus: status,
+          remarks: assigneeId
+            ? `Issue created and ${assignmentMethod === 'ROUND_ROBIN' ? 'auto-' : ''}assigned.`
+            : 'Issue reported, awaiting assignment.',
+          newAssigneeId: assigneeId,
+          assignmentMethod,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          action: 'ISSUE_CREATED',
+          entityType: 'ISSUE',
+          entityId: created.id,
+          actorId: user.userId,
+          newValues: { assigneeId, assignmentMethod, status, type },
+        },
+      });
+
+      return created;
+    }, TX_OPTIONS);
+
+    const presented = this.present(issue);
+
+    await this.afterCommit('Issue creation notifications', async () => {
+      if (issue.assignedToId) {
+        await this.notificationsService.createNotification({
+          recipientId: issue.assignedToId,
+          type: 'ISSUE_ASSIGNED',
+          title: type === IssueType.TASK ? 'New Task Assigned' : 'New Issue Assigned',
+          message: `A new ${type === IssueType.TASK ? 'task' : 'issue'} "${issue.title}" has been assigned to you.`,
+          referenceType: 'ISSUE',
+          referenceId: issue.id,
+        });
+      } else {
+        await this.notifySupervisorsOfUnassigned(issue.id, issue.title, type);
+      }
+    });
+    await this.afterCommit('Issue creation broadcast', async () =>
+      this.realtimeGateway.emitIssueEvent('issue:new', presented),
+    );
+
+    return presented;
+  }
+
+  private async notifySupervisorsOfUnassigned(issueId: string, title: string, type: IssueType) {
+    const supervisors = await this.prisma.user.findMany({
+      where: { OR: [{ roles: { has: Role.SUPERVISOR } }, { roles: { has: Role.ADMIN } }], isActive: true },
+      select: { id: true },
+    });
+    const message =
+      type === IssueType.TASK
+        ? `Task "${title}" has no assignee. Manual assignment required.`
+        : `Issue "${title}" has no eligible coordinator. Manual assignment required.`;
+    for (const supervisor of supervisors) {
       await this.notificationsService.createNotification({
-        recipientId,
-        type: notifType,
-        title,
-        message: `Issue "${issue.title}" status changed to ${newStatus}.`,
+        recipientId: supervisor.id,
+        type: 'ISSUE_UNASSIGNED',
+        title: type === IssueType.TASK ? 'Task Needs Assignment' : 'Issue Needs Assignment',
+        message,
         referenceType: 'ISSUE',
-        referenceId: issue.id,
+        referenceId: issueId,
       });
     }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // updateIssuePriority
+  // Direct / manual assignment (PATCH /issues/:id/assign)
   // ─────────────────────────────────────────────────────────────────────────
-  async updateIssuePriority(user: any, issueId: string, priority: Priority) {
-    await this.getIssueById(issueId);
+  async assignIssue(user: AuthUser, issueId: string, dto: AssignIssueDto) {
+    const issue = await this.findVisibleCore(user, issueId);
 
-    const isSupervisorOrAdmin =
-      user.roles?.includes(Role.SUPERVISOR) || user.roles?.includes(Role.ADMIN);
-    const isStaff = user.roles?.includes(Role.STAFF);
-
-    if (!isSupervisorOrAdmin && !isStaff) {
-      throw new ForbiddenException('Not authorized to update issue priority');
+    if (!ASSIGNABLE_STATUSES.includes(issue.status)) {
+      throw new ConflictException(`Cannot assign an issue that is ${issue.status}`);
+    }
+    if (issue.assignedToId === dto.assigneeId && issue.status === IssueStatus.ASSIGNED) {
+      throw new ConflictException('Issue is already assigned to this user');
     }
 
-    const updatedIssue = await this.prisma.issue.update({
-      where: { id: issueId },
-      data: { priority },
+    if (issue.type === IssueType.TASK) {
+      await this.authorizationService.canAssignTask(user, dto.assigneeId);
+    } else {
+      await this.authorizationService.canAssignIssue(user, dto.assigneeId);
+    }
+    await this.assertAssignable(dto.assigneeId);
+
+    const previousAssigneeId = issue.assignedToId;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.issue.updateMany({
+        where: { id: issueId, status: issue.status },
+        data: { assignedToId: dto.assigneeId, status: IssueStatus.ASSIGNED },
+      });
+      if (count === 0) {
+        throw new ConflictException('The issue was changed by someone else; reload and try again');
+      }
+
+      await tx.issueStatusHistory.create({
+        data: {
+          issueId,
+          changedById: user.userId,
+          oldStatus: issue.status,
+          newStatus: IssueStatus.ASSIGNED,
+          remarks: dto.remarks ?? 'Manually assigned by authorized supervisor.',
+          previousAssigneeId,
+          newAssigneeId: dto.assigneeId,
+          assignmentMethod: 'MANUAL_REASSIGN',
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          action: 'ISSUE_ASSIGNED',
+          entityType: 'ISSUE',
+          entityId: issueId,
+          actorId: user.userId,
+          oldValues: { assigneeId: previousAssigneeId, status: issue.status },
+          newValues: { assigneeId: dto.assigneeId, assignmentMethod: 'MANUAL_REASSIGN' },
+        },
+      });
+
+      return tx.issue.findUniqueOrThrow({ where: { id: issueId }, include: ISSUE_LIST_INCLUDE });
+    }, TX_OPTIONS);
+
+    const presented = this.present(updated);
+
+    await this.afterCommit('Assignment notifications', async () => {
+      await this.notificationsService.createNotification({
+        recipientId: dto.assigneeId,
+        type: 'ISSUE_ASSIGNED',
+        title: 'Issue Directly Assigned to You',
+        message: `Issue "${updated.title}" has been directly assigned to you by a supervisor.`,
+        referenceType: 'ISSUE',
+        referenceId: issueId,
+      });
+      if (previousAssigneeId && previousAssigneeId !== dto.assigneeId) {
+        await this.notificationsService.createNotification({
+          recipientId: previousAssigneeId,
+          type: 'ISSUE_REASSIGNED',
+          title: 'Issue Reassigned',
+          message: `Issue "${updated.title}" has been reassigned away from you.`,
+          referenceType: 'ISSUE',
+          referenceId: issueId,
+        });
+      }
+    });
+    await this.afterCommit('Assignment broadcast', async () => {
+      this.realtimeGateway.emitIssueEvent('issue:updated', presented);
+      if (previousAssigneeId && previousAssigneeId !== dto.assigneeId) {
+        this.realtimeGateway.emitIssueWithdrawn(presented, previousAssigneeId);
+      }
     });
 
-    this.realtimeGateway.server.emit('issue:updated', updatedIssue);
-    return updatedIssue;
+    return presented;
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // uploadAttachment
+  // Reads — every read goes through the single visibility rule
   // ─────────────────────────────────────────────────────────────────────────
-  async uploadAttachment(user: any, issueId: string, file: Express.Multer.File) {
-    const issue = await this.getIssueById(issueId);
-
-    const isOwner = issue.reportedById === user.userId;
-    const isAssignee = issue.assignedToId === user.userId;
-    const isSupervisorOrAdmin =
-      user.roles?.includes(Role.SUPERVISOR) || user.roles?.includes(Role.ADMIN);
-
-    if (!isOwner && !isAssignee && !isSupervisorOrAdmin) {
-      throw new ForbiddenException(
-        'Not authorized to upload attachments for this issue',
-      );
-    }
-
-    const fileUrl = await this.storageService.uploadFile(file, `issues/${issueId}`);
-
-    const attachment = await this.prisma.issueAttachment.create({
-      data: {
-        issueId,
-        uploadedById: user.userId,
-        fileUrl,
-        fileType: file.originalname.split('.').pop(),
-        mimeType: file.mimetype,
-        fileSize: file.size,
-      },
-      include: {
-        uploadedBy: { select: { id: true, name: true, designations: true } },
-      },
+  async getIssues(user: AuthUser, query: ListIssuesQueryDto = {}) {
+    const where = await this.visibleWhere(user, query.type ? { type: query.type } : {});
+    const issues = await this.prisma.issue.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: MAX_LIST_ROWS,
+      include: ISSUE_LIST_INCLUDE,
     });
-
-    // Broadcast updated issue to all real-time subscribers
-    const updated = await this.getIssueById(issueId);
-    this.realtimeGateway.server.emit('issue:updated', updated);
-
-    return attachment;
+    return issues.map((issue) => this.present(issue));
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // deleteIssue
-  // ─────────────────────────────────────────────────────────────────────────
-  async deleteIssue(user: any, issueId: string) {
-    const issue = await this.getIssueById(issueId);
-
-    const isOwner = issue.reportedById === user.userId;
-    const isAdminOrSupervisor =
-      user.roles?.includes(Role.ADMIN) || user.roles?.includes(Role.SUPERVISOR);
-
-    if (!isOwner && !isAdminOrSupervisor) {
-      throw new ForbiddenException('Not authorized to delete this issue');
-    }
-
-    await this.prisma.issueAttachment.deleteMany({ where: { issueId } });
-    await this.prisma.notification.deleteMany({
-      where: { referenceId: issueId, referenceType: 'ISSUE' },
+  async getIssueById(user: AuthUser, issueId: string) {
+    const issue = await this.prisma.issue.findFirst({
+      where: await this.visibleWhere(user, { id: issueId }),
+      include: ISSUE_DETAIL_INCLUDE,
     });
-    await this.prisma.issueStatusHistory.deleteMany({ where: { issueId } });
-    await this.prisma.issue.delete({ where: { id: issueId } });
-
-    await this.prisma.auditLog.create({
-      data: {
-        action: 'ISSUE_DELETED',
-        entityType: 'ISSUE',
-        entityId: issueId,
-        actorId: user.userId,
-      },
-    });
-
-    this.realtimeGateway.server.emit('issue:deleted', issueId);
-    return { success: true };
+    if (!issue) throw new NotFoundException('Issue not found');
+    return this.present(issue);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // getIssueHistory
-  // ─────────────────────────────────────────────────────────────────────────
-  async getIssueHistory(issueId: string) {
+  async getIssueHistory(user: AuthUser, issueId: string) {
+    await this.findVisibleCore(user, issueId);
     return this.prisma.issueStatusHistory.findMany({
       where: { issueId },
       orderBy: { createdAt: 'asc' },
@@ -580,59 +427,294 @@ export class IssuesService {
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // createTask — for authorized users creating tasks (type=TASK)
-  // Alias to reportIssue with type forced to TASK
+  // updateIssueStatus — gated by the transition table (issue-workflow.ts)
   // ─────────────────────────────────────────────────────────────────────────
-  async createTask(user: any, data: any) {
-    // Coordinators and students cannot create tasks (for assignment to others)
-    const designations: string[] = (user.designations ?? []).map((d: string) =>
-      d.toUpperCase(),
-    );
+  async updateIssueStatus(user: AuthUser, issueId: string, dto: UpdateStatusDto) {
+    const issue = await this.findVisibleCore(user, issueId);
 
-    if (
-      designations.includes('COORDINATOR') ||
-      designations.includes('STUDENT') ||
-      user.roles?.includes(Role.CITIZEN)
-    ) {
-      if (data.assignedToId) {
-        throw new ForbiddenException('Coordinators cannot assign tasks to others.');
-      }
+    const actors = await this.authorizationService.resolveIssueActors(user, issue);
+    if (actors.size === 0) {
+      throw new ForbiddenException('Not authorized to update this issue.');
     }
 
-    return this.reportIssue(user, { ...data, type: IssueType.TASK });
+    // BR-ISSUE-04: role-restricted tasks
+    if (
+      issue.restrictToRole &&
+      !user.roles?.includes(issue.restrictToRole) &&
+      !user.roles?.includes(Role.ADMIN)
+    ) {
+      throw new ForbiddenException(`This task is restricted to ${issue.restrictToRole} level`);
+    }
+
+    // BR-ISSUE-02: verification gate (checked first so the message is specific)
+    if (dto.status === IssueStatus.VERIFIED && !this.authorizationService.canVerifyIssue(user)) {
+      throw new ForbiddenException('Only supervisors or admins can verify issues');
+    }
+
+    assertTransition(issue.status, dto.status, actors);
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      // Conditional on the status we validated against: two concurrent
+      // updates cannot both succeed from the same starting state.
+      const { count } = await tx.issue.updateMany({
+        where: { id: issueId, status: issue.status },
+        data: { status: dto.status, ...timestampPatch(issue.status, dto.status, issue.startedAt) },
+      });
+      if (count === 0) {
+        throw new ConflictException('The issue was changed by someone else; reload and try again');
+      }
+
+      await tx.issueStatusHistory.create({
+        data: {
+          issueId,
+          changedById: user.userId,
+          oldStatus: issue.status,
+          newStatus: dto.status,
+          remarks: dto.remarks,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          action: 'STATUS_CHANGED',
+          entityType: 'ISSUE',
+          entityId: issueId,
+          actorId: user.userId,
+          oldValues: { status: issue.status },
+          newValues: { status: dto.status },
+        },
+      });
+
+      return tx.issue.findUniqueOrThrow({ where: { id: issueId }, include: ISSUE_LIST_INCLUDE });
+    }, TX_OPTIONS);
+
+    const presented = this.present(updated);
+
+    await this.afterCommit('Status notifications', async () =>
+      this.sendStatusChangeNotifications(updated, user.userId, dto.status),
+    );
+    await this.afterCommit('Status broadcast', async () =>
+      this.realtimeGateway.emitIssueEvent('issue:updated', presented),
+    );
+
+    return presented;
+  }
+
+  private async sendStatusChangeNotifications(
+    issue: { id: string; title: string; reportedById: string; assignedToId: string | null },
+    actorId: string,
+    newStatus: IssueStatus,
+  ) {
+    const recipientIds = new Set<string>();
+    if (issue.reportedById !== actorId) recipientIds.add(issue.reportedById);
+    if (issue.assignedToId && issue.assignedToId !== actorId) recipientIds.add(issue.assignedToId);
+
+    const types: Partial<Record<IssueStatus, string>> = {
+      [IssueStatus.ACCEPTED]: 'ISSUE_ACCEPTED',
+      [IssueStatus.RESOLVED]: 'ISSUE_RESOLVED',
+      [IssueStatus.ESCALATED]: 'ISSUE_ESCALATED',
+      [IssueStatus.VERIFIED]: 'ISSUE_VERIFIED',
+    };
+    const titles: Partial<Record<IssueStatus, string>> = {
+      [IssueStatus.ACCEPTED]: 'Issue Accepted',
+      [IssueStatus.RESOLVED]: 'Issue Resolved',
+      [IssueStatus.ESCALATED]: 'Issue Escalated',
+      [IssueStatus.VERIFIED]: 'Issue Verified',
+    };
+
+    for (const recipientId of recipientIds) {
+      await this.notificationsService.createNotification({
+        recipientId,
+        type: types[newStatus] ?? 'ISSUE_UPDATED',
+        title: titles[newStatus] ?? 'Issue Status Updated',
+        message: `Issue "${issue.title}" status changed to ${newStatus}.`,
+        referenceType: 'ISSUE',
+        referenceId: issue.id,
+      });
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // getDashboardStats — manager-level overview stats
+  // updateIssuePriority — supervisors, the assignee, or the assignee's manager
   // ─────────────────────────────────────────────────────────────────────────
-  async getDashboardStats(user: any) {
-    const isSupervisorOrAdmin =
-      user.roles?.includes(Role.SUPERVISOR) || user.roles?.includes(Role.ADMIN);
-    const designations: string[] = (user.designations ?? []).map((d: string) =>
-      d.toUpperCase(),
+  async updateIssuePriority(user: AuthUser, issueId: string, dto: UpdatePriorityDto) {
+    const issue = await this.findVisibleCore(user, issueId);
+
+    const actors = await this.authorizationService.resolveIssueActors(user, issue);
+    if (!actors.has('SUPERVISOR') && !actors.has('ASSIGNEE') && !actors.has('MANAGER')) {
+      throw new ForbiddenException('Not authorized to change this issue\'s priority');
+    }
+    if (TERMINAL_STATUSES.includes(issue.status)) {
+      throw new ConflictException(`Cannot change the priority of an issue that is ${issue.status}`);
+    }
+
+    if (issue.priority !== dto.priority) {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.issue.update({ where: { id: issueId }, data: { priority: dto.priority } });
+        await tx.auditLog.create({
+          data: {
+            action: 'PRIORITY_CHANGED',
+            entityType: 'ISSUE',
+            entityId: issueId,
+            actorId: user.userId,
+            oldValues: { priority: issue.priority },
+            newValues: { priority: dto.priority },
+          },
+        });
+      }, TX_OPTIONS);
+    }
+
+    const updated = await this.prisma.issue.findUniqueOrThrow({
+      where: { id: issueId },
+      include: ISSUE_LIST_INCLUDE,
+    });
+    const presented = this.present(updated);
+    if (issue.priority !== dto.priority) {
+      await this.afterCommit('Priority broadcast', async () =>
+        this.realtimeGateway.emitIssueEvent('issue:updated', presented),
+      );
+    }
+    return presented;
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // uploadAttachment — participants only; content-validated; never trusts
+  // the client's file name or MIME type
+  // ─────────────────────────────────────────────────────────────────────────
+  async uploadAttachment(user: AuthUser, issueId: string, file: Express.Multer.File | undefined) {
+    const issue = await this.findVisibleCore(user, issueId);
+
+    const actors = await this.authorizationService.resolveIssueActors(user, issue);
+    if (!actors.has('REPORTER') && !actors.has('ASSIGNEE') && !actors.has('SUPERVISOR')) {
+      throw new ForbiddenException('Not authorized to upload attachments for this issue');
+    }
+    if (TERMINAL_STATUSES.includes(issue.status)) {
+      throw new ConflictException(`Cannot add attachments to an issue that is ${issue.status}`);
+    }
+
+    const detected = validateUpload(file, getUploadMaxBytes());
+    const upload = file as Express.Multer.File; // validateUpload throws when it is missing
+
+    const existing = await this.prisma.issueAttachment.count({ where: { issueId } });
+    if (existing >= MAX_ATTACHMENTS_PER_ISSUE) {
+      throw new ConflictException(`An issue can have at most ${MAX_ATTACHMENTS_PER_ISSUE} attachments`);
+    }
+
+    const stored = { ...upload, mimetype: detected.mime, originalname: `upload.${detected.ext}` };
+    const fileUrl = await this.storageService.uploadFile(stored, `issues/${issueId}`);
+
+    let attachment;
+    try {
+      attachment = await this.prisma.issueAttachment.create({
+        data: {
+          issueId,
+          uploadedById: user.userId,
+          fileUrl,
+          fileType: detected.ext,
+          mimeType: detected.mime,
+          fileSize: upload.size,
+        },
+        include: { uploadedBy: { select: { id: true, name: true, designations: true } } },
+      });
+    } catch (err) {
+      // Do not leave an orphaned file behind when the row could not be written.
+      await this.storageService
+        .deleteFile(fileUrl)
+        .catch((e: Error) => this.logger.warn(`Orphan cleanup failed: ${e.message}`));
+      throw err;
+    }
+
+    await this.afterCommit('Attachment broadcast', async () => {
+      const updated = await this.prisma.issue.findUniqueOrThrow({
+        where: { id: issueId },
+        include: ISSUE_LIST_INCLUDE,
+      });
+      this.realtimeGateway.emitIssueEvent('issue:updated', this.present(updated));
+    });
+
+    return {
+      ...attachment,
+      fileUrl: this.attachmentUrls.sign(attachment.fileUrl),
+      fileSize: attachment.fileSize == null ? null : Number(attachment.fileSize),
+    };
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // deleteIssue
+  //   reporter   — only while the report is still untouched (REPORTED/ASSIGNED)
+  //   supervisor — any issue that has not been VERIFIED/CLOSED
+  //   admin      — anything (completed work is evidence; only admins remove it)
+  // The deletion is audited with a snapshot of what was removed.
+  // ─────────────────────────────────────────────────────────────────────────
+  async deleteIssue(user: AuthUser, issueId: string) {
+    const issue = await this.findVisibleCore(user, issueId);
+
+    const actors = await this.authorizationService.resolveIssueActors(user, issue);
+    const isAdmin = !!user.roles?.includes(Role.ADMIN);
+    const completed = issue.status === IssueStatus.VERIFIED || issue.status === IssueStatus.CLOSED;
+
+    const allowed = isAdmin
+      ? true
+      : actors.has('SUPERVISOR')
+        ? !completed
+        : actors.has('REPORTER') && REPORTER_DELETABLE_STATUSES.includes(issue.status);
+    if (!allowed) {
+      throw new ForbiddenException(
+        actors.has('REPORTER') || actors.has('SUPERVISOR')
+          ? `This issue can no longer be deleted (status ${issue.status})`
+          : 'Not authorized to delete this issue',
+      );
+    }
+
+    const attachments = await this.prisma.issueAttachment.findMany({
+      where: { issueId },
+      select: { fileUrl: true },
+    });
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.issueAttachment.deleteMany({ where: { issueId } });
+      await tx.notification.deleteMany({ where: { referenceId: issueId, referenceType: 'ISSUE' } });
+      await tx.issueStatusHistory.deleteMany({ where: { issueId } });
+      await tx.issue.delete({ where: { id: issueId } });
+      await tx.auditLog.create({
+        data: {
+          action: 'ISSUE_DELETED',
+          entityType: 'ISSUE',
+          entityId: issueId,
+          actorId: user.userId,
+          oldValues: {
+            title: issue.title,
+            type: issue.type,
+            status: issue.status,
+            reportedById: issue.reportedById,
+            assignedToId: issue.assignedToId,
+            attachmentCount: attachments.length,
+          },
+        },
+      });
+    }, TX_OPTIONS);
+
+    await this.afterCommit('Attachment file cleanup', async () => {
+      for (const { fileUrl } of attachments) {
+        await this.storageService.deleteFile(fileUrl);
+      }
+    });
+    await this.afterCommit('Delete broadcast', async () =>
+      this.realtimeGateway.emitIssueDeleted(issue),
     );
 
-    let issueWhere: any = {};
-    let taskWhere: any = { type: IssueType.TASK };
+    return { success: true };
+  }
 
-    if (!isSupervisorOrAdmin && !designations.includes('MANAGER')) {
-      // Scope to own team
-      const subordinateIds = await this.prisma.userRelationship
-        .findMany({ where: { managerUserId: user.userId }, select: { subordinateUserId: true } })
-        .then((r) => r.map((x) => x.subordinateUserId));
+  // ─────────────────────────────────────────────────────────────────────────
+  // getDashboardStats — scoped by the same visibility rule as the lists
+  // ─────────────────────────────────────────────────────────────────────────
+  async getDashboardStats(user: AuthUser) {
+    const filter = await this.authorizationService.getIssueVisibilityFilter(user);
+    const scope = (extra: Prisma.IssueWhereInput): Prisma.IssueWhereInput =>
+      filter ? { AND: [extra, filter] } : extra;
 
-      const scopeFilter = {
-        OR: [
-          { assignedToId: user.userId },
-          { reportedById: user.userId },
-          ...(subordinateIds.length > 0 ? [{ assignedToId: { in: subordinateIds } }] : []),
-        ],
-      };
-      issueWhere = { ...scopeFilter, type: IssueType.ISSUE };
-      taskWhere = { ...scopeFilter, type: IssueType.TASK };
-    } else {
-      issueWhere = { type: IssueType.ISSUE };
-    }
+    const issueWhere = scope({ type: IssueType.ISSUE });
+    const taskWhere = scope({ type: IssueType.TASK });
 
     const [
       totalIssues,
@@ -667,8 +749,21 @@ export class IssuesService {
     ]);
 
     return {
-      issues: { total: totalIssues, open: openIssues, inProgress: inProgressIssues, resolved: resolvedIssues, escalated: escalatedIssues, unassigned: unassignedIssues },
-      tasks: { total: totalTasks, pending: pendingTasks, inProgress: inProgressTasks, completed: completedTasks, overdue: overdueTasks },
+      issues: {
+        total: totalIssues,
+        open: openIssues,
+        inProgress: inProgressIssues,
+        resolved: resolvedIssues,
+        escalated: escalatedIssues,
+        unassigned: unassignedIssues,
+      },
+      tasks: {
+        total: totalTasks,
+        pending: pendingTasks,
+        inProgress: inProgressTasks,
+        completed: completedTasks,
+        overdue: overdueTasks,
+      },
     };
   }
 }

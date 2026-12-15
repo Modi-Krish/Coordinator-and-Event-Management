@@ -10,6 +10,7 @@ import {
   MapPin
 } from "lucide-react";
 import { fetchAPI } from "@/lib/api";
+import { upsertIssue } from "@/lib/issueList";
 import { useSocket } from "@/components/SocketProvider";
 import Map, { Marker } from "react-map-gl/maplibre";
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -54,12 +55,12 @@ export default function Dashboard() {
   useEffect(() => {
     if (!socket || !isConnected) return;
 
-    const handleIssueNew = (issue: any) => {
-      setIssues(prev => [issue, ...prev]);
+    const handleIssueChanged = (issue: any) => {
+      setIssues(prev => upsertIssue(prev, issue));
     };
 
-    const handleIssueUpdated = (issue: any) => {
-      setIssues(prev => prev.map(i => i.id === issue.id ? issue : i));
+    const handleIssueDeleted = (issueId: string) => {
+      setIssues(prev => prev.filter(i => i.id !== issueId));
     };
 
     const handleLocationUpdate = (data: any) => {
@@ -68,13 +69,15 @@ export default function Dashboard() {
       ));
     };
 
-    socket.on('issue:new', handleIssueNew);
-    socket.on('issue:updated', handleIssueUpdated);
+    socket.on('issue:new', handleIssueChanged);
+    socket.on('issue:updated', handleIssueChanged);
+    socket.on('issue:deleted', handleIssueDeleted);
     socket.on('location:update', handleLocationUpdate);
 
     return () => {
-      socket.off('issue:new', handleIssueNew);
-      socket.off('issue:updated', handleIssueUpdated);
+      socket.off('issue:new', handleIssueChanged);
+      socket.off('issue:updated', handleIssueChanged);
+      socket.off('issue:deleted', handleIssueDeleted);
       socket.off('location:update', handleLocationUpdate);
     };
   }, [socket, isConnected]);

@@ -4,7 +4,7 @@
 
 | Service / Provider | Purpose | Integration Point |
 | :--- | :--- | :--- |
-| **Supabase GoTrue Auth** | Central user authentication & password hashing | `AuthService.ts` via `@supabase/supabase-js` Admin API (`admin.createUser`, `signInWithPassword`) |
+| **Supabase GoTrue Auth** | Central user authentication & password hashing | [`SupabaseAdminService`](../../apps/api/src/common/supabase-admin.service.ts), the only place that creates a Supabase client (`admin.createUser`, `admin.deleteUser`, `signInWithPassword`, `getUser`) |
 | **Supabase PostgreSQL** | Cloud-hosted relational database | Prisma ORM via connection pooler (`DATABASE_URL`) & direct (`DIRECT_URL`) |
 | **Google STUN Servers** | Public STUN servers for WebRTC NAT traversal | `CallProvider.tsx` (`stun:stun.l.google.com:19302`, `stun:stun1.l.google.com:19302`) |
 | **Render Cloud Platform** | Hosting platform for backend web service | Root [`render.yaml`](../../render.yaml) blueprint |
@@ -19,12 +19,13 @@
 | `@nestjs/platform-express` | `^12.0.1` | HTTP web server adapter |
 | `@nestjs/websockets` & `socket.io` | `^12.1.2` / `^4.8.4` | WebSocket real-time communication engine |
 | `@nestjs/schedule` | `^12.0.2` | Cron task scheduler for 30-min SLA escalation engine |
-| `@nestjs/passport` & `passport-jwt` | `^12.0.0` / `^4.0.1` | Passport JWT authentication guards |
+| `helmet` | `^9.0.0` | Security response headers |
+| `@nestjs/throttler` | `^6.8.0` | Request rate limits |
 | `@prisma/client` & `prisma` | `^5.22.0` / `^5.21.0` | Database schema modeling and PostgreSQL client |
 | `@supabase/supabase-js` | `^2.45.0` | Official Supabase client for user admin APIs |
-| `bcryptjs` | `^3.0.3` | Password hashing utility |
-| `class-validator` & `class-transformer` | `^0.15.1` / `^0.5.1` | DTO validation and object mapping |
-| `multer` | `^2.4.0` | Multipart form-data parser for file uploads |
+| `class-validator` & `class-transformer` | `^0.15.1` / `^0.5.1` | Validation of every request body and query (DTO classes, global `ValidationPipe`) |
+| `multer` | `^2.4.0` | Multipart parser for uploads. Used through `@nestjs/platform-express`; not imported directly (`ISSUE-30`) |
+| `socket.io-client` (dev) | `^4.8.4` | Drives the gateway over a real connection in tests |
 | `vitest` | `^4.1.2` | Fast modern test runner replacing Jest |
 | `oxlint` | `^1.58.0` | High-performance Rust-based linter |
 
@@ -39,9 +40,9 @@
 | `socket.io-client` | `^4.7.5` | Client-side WebSocket connection to NestJS |
 | `maplibre-gl` & `react-map-gl` | `^6.11.2` / `^8.1.3` | Vector map rendering and React wrapper |
 | `lucide-react` | `^1.51.0` | UI icon pack |
-| `framer-motion` | `^14.0.0` | Animation engine for transitions and micro-interactions |
+| `framer-motion` | `^14.0.0` | Not imported anywhere (`ISSUE-30`) |
 | `tailwindcss` | `^4` | Utility-first CSS engine |
-| `zustand` | `^5.0.15` | Client state management |
+| `zustand` | `^5.0.15` | Not imported anywhere (`ISSUE-30`) |
 
 ---
 

@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module';
 import { RealtimeGateway } from './realtime.gateway';
-import { JwtModule } from '@nestjs/jwt';
 
 @Module({
-  imports: [JwtModule],
+  imports: [AuthModule],
   providers: [RealtimeGateway],
   exports: [RealtimeGateway],
 })

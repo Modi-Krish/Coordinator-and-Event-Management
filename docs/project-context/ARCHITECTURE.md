@@ -22,13 +22,13 @@ graph TB
         WSGateway[Socket.io RealtimeGateway]
         EscalationCron[Escalation Engine / Cron]
         PrismaService[Prisma Client ORM]
-        StorageSvc[LocalStorageService]
+        StorageSvc[Storage and signed file links]
     end
 
     subgraph Persistence & Identity [External Services]
         SupabaseAuth[Supabase Auth / GoTrue]
         Postgres[(PostgreSQL Database)]
-        LocalUploads[(Local File System /uploads)]
+        LocalUploads[(Local disk, UPLOAD_DIR)]
         STUN[Google STUN Servers]
     end
 
@@ -39,7 +39,7 @@ graph TB
 
     NestAPI -->|Admin User Auth & Token Verification| SupabaseAuth
     NestAPI -->|Read / Write Business Models| PrismaService
-    NestAPI -->|Save Attachment Files| StorageSvc
+    NestAPI -->|Save and serve attachment files| StorageSvc
 
     StorageSvc -->|Persist to disk| LocalUploads
     PrismaService -->|Pooled / Direct SQL Queries| Postgres
@@ -53,15 +53,18 @@ graph TB
 
 | Module | Primary Responsibility | Key Files |
 | :--- | :--- | :--- |
-| **`AuthModule`** | Supabase authentication integration, user registration, JWT generation & verification. | `auth.controller.ts`, `auth.service.ts`, `jwt.strategy.ts` |
-| **`IssuesModule`** | Issue CRUD, round-robin auto-assignment, status state transitions, file attachment handling. | `issues.controller.ts`, `issues.service.ts` |
-| **`RealtimeModule`** | Socket.io gateway, room subscriptions (`user:*`, `role:*`, `managers_of:*`, `all_locations`), location relay, WebRTC signaling. | `realtime.gateway.ts`, `ws-auth.guard.ts` |
-| **`EscalationModule`** | Scheduled cron job running every 30 mins; detects tickets unresolved after 2 hours; escalates to manager. | `escalation.service.ts` |
+| **`AuthModule`** | Registration and sign-in through Supabase, per-request token check and profile loading, and every "may this user …?" rule (visibility, assignment, location, calling). Supabase issues the tokens; the API never does. | `auth.controller.ts`, `auth.service.ts`, `guards/jwt-auth.guard.ts`, `authorization.service.ts` |
+| **`CommonModule`** | The single Supabase admin client, environment validation, rate-limit guard, DTO helpers. | `common/supabase-admin.service.ts`, `common/env.ts`, `common/app-throttler.guard.ts` |
+| **`IssuesModule`** | Issue CRUD, round-robin auto-assignment, status state machine, attachment uploads, deletion. | `issues.controller.ts`, `issues.service.ts`, `issue-workflow.ts` (legal transitions), `issue-presenter.ts` (response shape) |
+| **`RealtimeModule`** | Socket.io gateway, handshake authentication, room subscriptions (section 4), location relay, WebRTC signaling. | `realtime.gateway.ts`, `payloads.ts`, `ws-auth.guard.ts` |
+| **`EscalationModule`** | Scheduled cron job running every 30 mins; escalates issues still open after 2 hours and tasks past their deadline to the assignee's managers, or to supervisors and admins when there are none. | `escalation.service.ts` |
 | **`UsersModule`** | User profile queries, hierarchical team listing (`getMyTeam`), reporting chain management. | `users.controller.ts`, `users.service.ts` |
 | **`CallsModule`** | Call state persistence (`Call` table), call initiation logging, call history queries. | `calls.controller.ts`, `calls.service.ts` |
 | **`NotificationsModule`**| Creation and persistence of notifications; triggers instant WebSocket push. | `notifications.controller.ts`, `notifications.service.ts` |
-| **`StorageModule`** | Abstract file storage service (`IStorageService`) with concrete local filesystem implementation. | `storage.interface.ts`, `local-storage.service.ts` |
+| **`StorageModule`** | File storage behind `IStorageService` (local disk today), content checks on upload, signed and expiring download links. | `storage.interface.ts`, `local-storage.service.ts`, `upload-validation.ts`, `attachment-url.service.ts`, `files.controller.ts` |
 | **`PrismaModule`** | Global database connection manager wrapping PrismaClient. | `prisma.service.ts` |
+
+`main.ts` validates the environment, then `app.config.ts` applies what every request goes through: security headers (helmet), the CORS allow-list, proxy trust and the global validation pipe. Tests use the same `app.config.ts`, so they exercise the real setup.
 
 ---
 
@@ -87,7 +90,8 @@ sequenceDiagram
     API-->>Web: Returns { access_token, user: { id, email, roles, designations } }
     Web->>Web: Saves access_token & user to localStorage
     Web->>API: Subsequent requests include Bearer Header
-    API->>API: JwtStrategy validates token signature using SUPABASE_JWT_SECRET
+    API->>Supa: JwtAuthGuard checks the token: auth.getUser(token)
+    API->>DB: Loads roles, designations and isActive for the request
 ```
 
 ### 3.2 Issue Reporting & Auto Round-Robin Dispatch Flow
@@ -103,16 +107,14 @@ sequenceDiagram
     actor Coord as Assigned Coordinator
 
     Citizen->>Web: Captures GPS location & enters issue details
-    Web->>IssuesSvc: POST /issues { title, description, lat, lng, type: "ISSUE" }
-    IssuesSvc->>DB: Queries all active STAFF with designation 'COORDINATOR'
-    DB-->>IssuesSvc: [Coord1, Coord2, Coord3]
-    IssuesSvc->>DB: Finds last assigned issue to any coordinator
-    DB-->>IssuesSvc: Last assigned was Coord1
-    IssuesSvc->>IssuesSvc: Selects next: Coord2 (Round-Robin)
-    IssuesSvc->>DB: prisma.issue.create({ assignedToId: Coord2.id, status: 'ASSIGNED' })
+    Web->>IssuesSvc: POST /issues { title, description, category, priority, locationLat, locationLng }
+    IssuesSvc->>DB: Begins a transaction and takes the round-robin lock
+    IssuesSvc->>DB: Reads active STAFF with designation COORDINATOR, and the cursor
+    DB-->>IssuesSvc: [Coord1, Coord2, Coord3], last assigned was Coord1
+    IssuesSvc->>DB: Moves the cursor to Coord2, writes issue, history and audit rows, commits
     IssuesSvc->>DB: Creates notification for Coord2
-    IssuesSvc->>WS: server.to('user:Coord2').emit('notification:new')
-    IssuesSvc->>WS: server.emit('issue:new', issue)
+    IssuesSvc->>WS: notification:new to user:Coord2
+    IssuesSvc->>WS: issue:new to the people who may see the issue
     WS-->>Coord: Live Toast / Notification received
 ```
 
@@ -120,27 +122,30 @@ sequenceDiagram
 
 ## 4. Real-Time WebSocket Room Architecture
 
-Clients connect to Socket.io at `ws://<API_URL>` passing the Bearer token in the handshake authorization header. The `RealtimeGateway` authenticates the token via Supabase Auth and joins the socket into specialized rooms:
+Clients connect to Socket.io at `ws://<API_URL>` and pass the access token in the handshake payload (`auth: { token }`), because a browser cannot set headers on a WebSocket. The `RealtimeGateway` verifies the token once via Supabase Auth, loads the profile and joins the socket into these rooms:
 
 1. **`user:<userId>`:** Direct unicast room for private notifications (`notification:new`), incoming call rings (`call:incoming`), and WebRTC signals (`call:signal`).
 2. **`role:<role>`:** Group broadcast room based on the user's role array (e.g. `role:STAFF`, `role:SUPERVISOR`).
-3. **`managers_of:<subordinateId>`:** Dynamic hierarchical room. When a manager connects, the gateway queries their subordinates and joins the manager into each subordinate's tracking room. Location updates emitted by a subordinate are routed directly to this room.
-4. **`all_locations`:** Dedicated room for administrators (`ADMIN`) to receive all field location telemetry system-wide.
+3. **`designation:<name>`:** The same for designations (e.g. `designation:MANAGER`).
+4. **`managers_of:<subordinateId>`:** Dynamic hierarchical room. When a manager connects, the gateway queries their subordinates and joins the manager into each subordinate's tracking room. Location updates emitted by a subordinate are routed directly to this room.
+5. **`all_locations`:** Dedicated room for administrators (`ADMIN`) to receive all field location telemetry system-wide.
+
+Nothing is sent to every connected client. Issue events go to the rooms of the people who may see the issue (`BR-COMMS-03`), after the database transaction has committed.
 
 ---
 
 ## 5. WebRTC Peer-to-Peer Signaling Flow
 
-Voice and video calling bypasses server media bandwidth by using WebRTC peer-to-peer data channels:
+Voice and video run browser to browser over WebRTC; the server only relays the signalling. **Current state: ringing, accepting, declining and hanging up work, but no sound or picture gets through yet (`ISSUE-20` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)).**
 
-1. **Initiate Call:** Caller clicks "Call" on a team member. Web client sends `POST /calls/initiate` to log the call and trigger a `call:incoming` WebSocket event to the recipient.
+1. **Initiate Call:** Caller clicks "Call" on a team member. The web client goes straight to step 2. The API can also log calls (`POST /calls/initiate`, which sends `call:incoming` to the recipient), but the web client does not use that yet.
 2. **Signaling Exchange:**
    - Caller creates an `RTCPeerConnection` with Google STUN servers (`stun:stun.l.google.com:19302`).
    - Client emits `call:signal` with the SDP Offer via Socket.io.
-   - Server relays signal to `user:<targetUserId>`.
+   - Server checks that the two people may call each other (`BR-COMMS-02`) and relays the signal to `user:<targetUserId>`.
    - Callee accepts (`call:accept`), creates an answer SDP, and returns it via `call:signal`.
-3. **ICE Candidate Traversal:** As candidates are discovered, both browsers stream `candidate` packets over Socket.io until direct P2P connectivity is established.
-4. **Call Termination:** Ending or rejecting updates call duration and state (`ENDED`, `REJECTED`, `MISSED`) in the PostgreSQL `Call` table.
+3. **ICE Candidate Traversal:** As candidates are discovered, both browsers should send `candidate` packets over Socket.io until a direct connection is established. This is the broken step: both sides currently drop their own candidates.
+4. **Call Termination:** Declining or hanging up sends `call:reject`; both browsers then release the microphone and camera. Duration and final state are stored in the `Call` table only for calls logged through the REST API.
 
 ---
 
@@ -148,4 +153,5 @@ Voice and video calling bypasses server media bandwidth by using WebRTC peer-to-
 
 1. **Single Node WebSocket Gateway:** Socket.io currently runs in-memory without a Redis adapter (`@socket.io/redis-adapter`). Multiple backend instances would require Redis pub/sub.
 2. **STUN-Only WebRTC:** System uses public Google STUN without a TURN relay. Users behind symmetric NATs or corporate firewalls may experience connection drops.
-3. **Local File Storage:** Uploaded attachments are saved to local filesystem disk (`uploads/`). In containerized multi-node environments, this requires a mounted persistent volume or migration to S3.
+3. **Local File Storage:** Uploaded attachments are saved to local disk (`UPLOAD_DIR`). Render's free plan wipes that disk on every deploy and restart, and instances cannot share it, so production needs a persistent disk or an S3/R2 adapter (`ISSUE-05`).
+4. **Token Check on Every Request:** each REST call asks Supabase to validate the token (`ISSUE-07`).

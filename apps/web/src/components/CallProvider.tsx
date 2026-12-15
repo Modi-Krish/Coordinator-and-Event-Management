@@ -37,6 +37,11 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const [isMuted, setIsMuted] = useState(false);
 
   const peerConnection = useRef<RTCPeerConnection | null>(null);
+  // Socket handlers and code after an `await` still see the state of an older
+  // render, so what must be switched off when a call ends is also kept in a ref.
+  const localStreamRef = useRef<MediaStream | null>(null);
+  // Counts ended calls: tells a permission prompt that its call is already over.
+  const endedCalls = useRef(0);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
 
@@ -64,8 +69,17 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   };
 
   const getMedia = async (video: boolean) => {
+    const endedBefore = endedCalls.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+      if (endedCalls.current !== endedBefore) {
+        // The call ended while the browser was asking: do not leave the microphone on.
+        stream.getTracks().forEach(t => t.stop());
+        return null;
+      }
+      // Answering a second call replaces the first one's stream: switch that off too.
+      localStreamRef.current?.getTracks().forEach(t => t.stop());
+      localStreamRef.current = stream;
       setLocalStream(stream);
       return stream;
     } catch (err) {
@@ -137,7 +151,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     setIsVideo(video);
     setCallState('OUTGOING');
 
+    const endedBefore = endedCalls.current;
     const stream = await getMedia(video);
+    if (endedCalls.current !== endedBefore) return; // hung up before it started ringing
     const pc = initPeerConnection();
     
     stream?.getTracks().forEach(track => pc.addTrack(track, stream));
@@ -180,18 +196,19 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   };
 
   const cleanup = () => {
+    endedCalls.current += 1;
     if (peerConnection.current) {
       peerConnection.current.close();
       peerConnection.current = null;
     }
-    if (localStream) {
-      localStream.getTracks().forEach(t => t.stop());
-    }
+    localStreamRef.current?.getTracks().forEach(t => t.stop());
+    localStreamRef.current = null;
     if (remoteStream) {
       remoteStream.getTracks().forEach(t => t.stop());
     }
     setLocalStream(null);
     setRemoteStream(null);
+    setIsMuted(false); // the next call starts with a live microphone, so do not show it as muted
     setCallState('IDLE');
     setTargetId(null);
   };

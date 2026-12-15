@@ -13,38 +13,47 @@ const SocketContext = createContext<SocketContextType>({ socket: null, isConnect
 
 export const useSocket = () => useContext(SocketContext);
 
+/** How long to wait before retrying when the API reports its auth provider is down. */
+const RETRY_WHEN_UNAVAILABLE_MS = 5000;
+
 export function SocketProvider({ children }: { children: React.ReactNode }) {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
 
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    
-    if (!token) return;
+    if (!localStorage.getItem('token')) return;
 
-    // Use ws:// or wss:// based on API_URL
-    const socketInstance = io(API_URL.replace('http', 'ws'), {
-      extraHeaders: {
-        Authorization: `Bearer ${token}`
-      },
-      transports: ['websocket'],
+    // Browsers cannot attach an Authorization header to a WebSocket, so the
+    // access token travels in the Socket.IO handshake `auth` payload (the API
+    // verifies it once, when the connection is made). The function form re-reads
+    // the token on every (re)connection attempt.
+    const socketInstance = io(API_URL, {
+      auth: (cb) => cb({ token: localStorage.getItem('token') }),
+      transports: ['websocket', 'polling'],
     });
 
-    socketInstance.on('connect', () => {
-      setIsConnected(true);
-      console.log('Socket connected:', socketInstance.id);
-    });
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-    socketInstance.on('disconnect', () => {
+    socketInstance.on('connect', () => setIsConnected(true));
+    socketInstance.on('disconnect', () => setIsConnected(false));
+    socketInstance.on('connect_error', (err) => {
       setIsConnected(false);
-      console.log('Socket disconnected');
+      // Socket.IO does not retry a connection the server's middleware refused.
+      //  - "unavailable": the auth provider had a hiccup, so try again shortly.
+      //  - "unauthorized": the token is no longer valid; the next REST call
+      //    answers 401 and signs the user out, so there is nothing to retry.
+      if (err.message === 'unavailable') {
+        retryTimer = setTimeout(() => socketInstance.connect(), RETRY_WHEN_UNAVAILABLE_MS);
+      }
     });
 
-    setTimeout(() => {
-      setSocket(socketInstance);
-    }, 0);
+    // Published on the next tick: setting state synchronously inside an effect
+    // forces a cascading render (react-hooks/set-state-in-effect).
+    const publishTimer = setTimeout(() => setSocket(socketInstance), 0);
 
     return () => {
+      clearTimeout(publishTimer);
+      clearTimeout(retryTimer);
       socketInstance.disconnect();
     };
   }, []);

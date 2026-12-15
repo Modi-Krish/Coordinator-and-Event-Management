@@ -4,6 +4,31 @@ This document tracks updates and modifications to the persistent engineering kno
 
 ---
 
+## [v1.4.0] — 2026-12-15
+### Security and Correctness Hardening, and a Review of Every Document Against the Code
+- **Trigger:** User request for a complete project audit, and approval of the first (critical) stage of the resulting plan.
+- **Documents Updated:**
+  - `API_REFERENCE.md`: Rewritten from the code: all routes, request rules, error codes, rate limits, socket events and who receives them.
+  - `BUSINESS_RULES.md`: Rewritten: status table, visibility, assignment, deletion, attachment, escalation, calling and location rules. Defaults that still need a product decision are marked.
+  - `KNOWN_ISSUES.md`: Rewritten: actions for the owner (`OPS-…`), open issues with evidence, resolved issues.
+  - `CURRENT_STATE.md`: New test and build results; capabilities now say what works, what is partial and what is broken.
+  - `CHANGELOG.md`: Added 1.4.0.
+  - `ARCHITECTURE.md`, `WORKFLOWS.md`, `FEATURE_CATALOG.md`, `PROJECT_OVERVIEW.md`, `PROJECT_INDEX.md`: Corrected sign-in, real-time, escalation, upload and call descriptions and diagrams.
+  - `DATABASE_SCHEMA.md`: Added `RoundRobinCursor` and missing columns; noted unused columns, the manager/subordinate naming trap and the missing migrations.
+  - `DECISIONS.md`: Amended ADR-002, ADR-003, ADR-004 and ADR-006; added ADR-007 (one visibility rule, one status table) and ADR-008 (signed attachment links).
+  - `DEPENDENCIES_AND_INTEGRATIONS.md`, `REPOSITORY_MAP.md`, `FILE_OWNERSHIP_MAP.md`: New files and packages; removed ones taken out.
+  - `TESTING_AND_OPERATIONS.md`: Node.js minimum, full list of settings, seed command, warning about the old e2e suite, and what to do about "Exited with status 1" on Render.
+  - `AGENTS.md`: Corrected the authentication, real-time and escalation lines.
+- **Corrected Assumptions:**
+  - Tokens were never checked by the Passport strategy; the guard always asked Supabase.
+  - Protection against opening other people's issues existed only for status changes.
+  - Events did not reach "all connected clients": browsers could not connect to the socket at all.
+  - Calls and the live map are not finished, and the web app does not use the `/calls` endpoints.
+  - Node.js 20 is not enough to run the API.
+- **Remaining Gaps:**
+  - There is no root `README.md`, and the two application READMEs are still framework templates.
+  - Rules marked "default — confirm with product" in `BUSINESS_RULES.md` need a decision.
+
 ## [v1.3.0] — 2026-10-15
 ### Interactive Issue Detail Modal, Full Status Stepper & Evidence Lightbox
 - **Trigger:** User request to show full status and enable coordinators to view attached images upon clicking an issue.

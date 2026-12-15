@@ -1,22 +1,16 @@
 import { Module } from '@nestjs/common';
-import { JwtModule } from '@nestjs/jwt';
-import { PassportModule } from '@nestjs/passport';
-import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
-import { JwtStrategy } from './jwt.strategy';
+import { AuthService } from './auth.service';
 import { AuthorizationService } from './authorization.service';
-import { DesignationsGuard } from './guards/designations.guard';
 
+/**
+ * Identity is delegated entirely to Supabase Auth (see SupabaseAdminService and
+ * JwtAuthGuard). The former Passport/JwtModule wiring verified nothing and fell
+ * back to a hard-coded secret, so it has been removed.
+ */
 @Module({
-  imports: [
-    PassportModule,
-    JwtModule.register({
-      secret: process.env.JWT_SECRET || 'super-secret',
-      signOptions: { expiresIn: '1d' },
-    }),
-  ],
-  providers: [AuthService, JwtStrategy, AuthorizationService, DesignationsGuard],
+  providers: [AuthService, AuthorizationService],
   controllers: [AuthController],
-  exports: [AuthorizationService, DesignationsGuard],
+  exports: [AuthorizationService],
 })
 export class AuthModule {}

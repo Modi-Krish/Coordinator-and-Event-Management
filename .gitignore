@@ -36,3 +36,7 @@ coverage/
 *.cert
 .idea/
 .vscode/
+
+# Uploaded attachments (user data; never commit)
+/apps/api/uploads/
+uploads/

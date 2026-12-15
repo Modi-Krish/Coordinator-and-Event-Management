@@ -44,11 +44,11 @@ For every user task:
 ## 4. Architectural Boundaries & Invariants
 
 - **Monorepo:** Root workspaces: `apps/api` (NestJS 12 backend) and `apps/web` (Next.js 16 App Router frontend).
-- **Authentication:** Supabase Auth for identity management, validated via Passport JWT Strategy. Passwords are never hashed or checked locally in `/auth/login`; Supabase is authoritative.
+- **Authentication:** Supabase Auth for identity management; `JwtAuthGuard` has Supabase validate the token on every request, then loads roles and `isActive` from the database. Passwords are never hashed or checked locally in `/auth/login`; Supabase is authoritative.
 - **Role Verification:** Only `SUPERVISOR` or `ADMIN` roles can transition an issue to `VERIFIED` status.
 - **Round-Robin Assignment:** Citizen-reported issues with type `ISSUE` are automatically round-robin assigned among `STAFF` users holding the `COORDINATOR` designation.
-- **Real-Time Gateway:** Socket.io handles event broadcasts (`issue:new`, `issue:updated`, `issue:deleted`), location tracking (`location:update`), and WebRTC signaling (`call:signal`).
-- **Escalation Engine:** NestJS cron job runs every 30 minutes, escalating unresolved issues older than 2 hours to the assignee's direct manager.
+- **Real-Time Gateway:** Socket.io sends issue events (`issue:new`, `issue:updated`, `issue:deleted`) only to the people who may see the issue, never to every client. It also handles location tracking (`location:update`), and WebRTC signaling (`call:signal`).
+- **Escalation Engine:** NestJS cron job runs every 30 minutes, escalating unresolved issues older than 2 hours and overdue tasks to the assignee's direct managers, or to supervisors and admins when there are none.
 
 ---
 

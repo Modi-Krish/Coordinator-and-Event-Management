@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { fetchAPI } from "@/lib/api";
+import { upsertIssue } from "@/lib/issueList";
 import { useSocket } from "@/components/SocketProvider";
 import {
   AlertCircle,
@@ -47,23 +48,21 @@ export default function TasksPage() {
   useEffect(() => {
     if (!socket || !isConnected) return;
 
-    const handleIssueNew = (issue: any) => {
-      if (issue.type === "TASK") setIssues((prev) => [issue, ...prev]);
+    const handleIssueChanged = (issue: any) => {
+      if (issue.type === "TASK") setIssues((prev) => upsertIssue(prev, issue));
     };
-    const handleIssueUpdated = (issue: any) => {
-      setIssues((prev) => prev.map((i) => (i.id === issue.id ? issue : i)));
-    };
+    // Deleted, or reassigned to someone else so that this user may no longer see it.
     const handleIssueDeleted = (issueId: string) => {
       setIssues((prev) => prev.filter((i) => i.id !== issueId));
     };
 
-    socket.on("issue:new", handleIssueNew);
-    socket.on("issue:updated", handleIssueUpdated);
+    socket.on("issue:new", handleIssueChanged);
+    socket.on("issue:updated", handleIssueChanged);
     socket.on("issue:deleted", handleIssueDeleted);
 
     return () => {
-      socket.off("issue:new", handleIssueNew);
-      socket.off("issue:updated", handleIssueUpdated);
+      socket.off("issue:new", handleIssueChanged);
+      socket.off("issue:updated", handleIssueChanged);
       socket.off("issue:deleted", handleIssueDeleted);
     };
   }, [socket, isConnected]);
@@ -88,6 +87,7 @@ export default function TasksPage() {
       loadIssues();
     } catch (err) {
       console.error("Failed to update status", err);
+      alert("Failed to update status: " + (err as Error).message);
     }
   }
 
@@ -100,6 +100,7 @@ export default function TasksPage() {
       loadIssues();
     } catch (err) {
       console.error("Failed to update priority", err);
+      alert("Failed to update priority: " + (err as Error).message);
     }
   }
 
@@ -612,6 +613,9 @@ function CreateTaskModal({ teamMembers, currentUser, onClose, onCreated }: any) 
           ...form,
           type: "TASK",
           assignedToId: form.assignedToId || undefined,
+          // A datetime-local value has no time zone; send the exact moment the
+          // user meant, or the server reads it in its own zone (UTC on Render).
+          deadline: form.deadline ? new Date(form.deadline).toISOString() : undefined,
         }),
       });
       onCreated();

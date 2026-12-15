@@ -4,7 +4,7 @@
 **ORM:** Prisma ORM v5 (`apps/api/prisma/schema.prisma`)  
 **Connection Architecture:**
 - `DATABASE_URL`: Transaction/Session connection pooling URL.
-- `DIRECT_URL`: Direct connection URL used for Prisma schema migrations.
+- `DIRECT_URL`: Direct connection URL used by Prisma CLI commands.
 
 ---
 
@@ -45,14 +45,16 @@ Primary identity and profile table synchronized with Supabase Auth.
 - `name` (String): Full display name.
 - `email` (String, `@unique`): User email address.
 - `phone` (String, Optional): Phone number.
-- `passwordHash` (String): Stored password hash (deprecated in favor of Supabase Auth).
+- `passwordHash` (String): Unused legacy column. New rows store `''`, nothing reads it, and the API never returns it. Supabase Auth holds the credentials.
 - `roles` (`Role[]`, `@default([CITIZEN])`): Array of enum roles (`CITIZEN`, `STAFF`, `SUPERVISOR`, `ADMIN`).
 - `designations` (`String[]`, `@default([])`): Array of specific functional titles (`STUDENT`, `COORDINATOR`, `FACULTY`, `MANAGER`, `INTERN`, `CORE`).
 - `departmentId` (String, Optional, FK -> `Department.id`).
 - `profilePhotoUrl` (String, Optional).
-- `status` (`UserStatus`, `@default(OFFLINE)`): `ONLINE`, `AVAILABLE`, `BUSY`, `ON_TASK`, `ON_BREAK`, `OFFLINE`, `EMERGENCY`.
-- `isActive` (Boolean, `@default(true)`).
-- `lastLoginAt` (DateTime, Optional).
+- `status` (`UserStatus`, `@default(OFFLINE)`): `ONLINE`, `AVAILABLE`, `BUSY`, `ON_TASK`, `ON_BREAK`, `OFFLINE`, `EMERGENCY`. Nothing updates it yet, so it does not show who is online.
+- `isActive` (Boolean, `@default(true)`): `false` blocks sign-in, every request and new socket connections.
+- `locationSharingEnabled` (Boolean, `@default(false)`): The user's own switch; position updates are refused while it is off.
+- `lastLocationAt` (DateTime, Optional): Time of the last stored position.
+- `lastLoginAt` (DateTime, Optional): Set on each successful sign-in.
 - `createdAt`, `updatedAt` (DateTime).
 
 ### 2.2 `UserRelationship`
@@ -63,11 +65,12 @@ Enforces direct reporting hierarchy across staff and supervisors.
 - `relationshipType` (String): e.g., `'DIRECT_REPORT'`.
 - `createdAt` (DateTime).
 - **Constraints:** `@@unique([managerUserId, subordinateUserId])`.
+- **Naming trap:** on `User`, the relation `managerRelations` lists the rows in which that user **is the manager** (their reports). To find a user's own managers, use `subordinateRelations`. Mixing them up broke the escalation job once (`BR-ESCALATE-02`).
 
 ### 2.3 `Issue`
 Central ticket model representing both civic incidents and assigned operational tasks.
 - `id` (String, `@id @default(uuid())`).
-- `issueNumber` (String, `@unique @default(cuid())`): Human-readable tracking identifier.
+- `issueNumber` (String, `@unique @default(cuid())`): Tracking identifier (a generated cuid, not a running number).
 - `reportedById` (String, FK -> `User.id`).
 - `assignedToId` (String, Optional, FK -> `User.id`).
 - `cityId` (String, Optional, FK -> `City.id`).
@@ -95,6 +98,8 @@ Audit record capturing chronological state transitions.
 - `newStatus` (`IssueStatus`).
 - `remarks` (String, Optional).
 - `locationLat`, `locationLng` (Float, Optional).
+- `previousAssigneeId`, `newAssigneeId` (String, Optional): User ids without a foreign key.
+- `assignmentMethod` (String, Optional): `'ROUND_ROBIN'`, `'DIRECT'` or `'MANUAL_REASSIGN'`.
 - `createdAt` (DateTime, `@default(now())`).
 
 ### 2.5 `IssueAttachment`
@@ -102,10 +107,10 @@ File attachments (photos, documents) associated with an issue.
 - `id` (String, `@id @default(uuid())`).
 - `issueId` (String, FK -> `Issue.id`).
 - `uploadedById` (String, FK -> `User.id`).
-- `fileUrl` (String): Relative URL (e.g., `/uploads/issues/<id>/filename.jpg`).
+- `fileUrl` (String): Stored path (e.g., `/uploads/issues/<id>/filename.jpg`). The path alone opens nothing (`403`): the API returns it with an expiring signature (`BR-ISSUE-09`).
 - `fileType` (String, Optional): Extension (e.g. `jpg`, `png`).
 - `mimeType` (String, Optional): e.g. `image/jpeg`.
-- `fileSize` (BigInt, Optional): Size in bytes.
+- `fileSize` (BigInt, Optional): Size in bytes; returned as a JSON number.
 - `createdAt` (DateTime, `@default(now())`).
 
 ### 2.6 `LocationHistory`
@@ -132,7 +137,7 @@ Session records for peer-to-peer WebRTC voice/video calls.
 - `id` (String, `@id @default(uuid())`).
 - `initiatedById` (String, FK -> `User.id`).
 - `recipientId` (String, FK -> `User.id`).
-- `callType` (String): `'audio'` or `'video'`.
+- `callType` (String): `'AUDIO'` or `'VIDEO'`.
 - `status` (`CallStatus`, `@default(RINGING)`): `RINGING`, `ACCEPTED`, `REJECTED`, `MISSED`, `ENDED`, `FAILED`.
 - `startedAt`, `endedAt` (DateTime, Optional).
 - `durationSeconds` (Int, Optional).
@@ -141,13 +146,20 @@ Session records for peer-to-peer WebRTC voice/video calls.
 ### 2.9 `AuditLog`
 System-wide audit trail for sensitive actions and state modifications.
 - `id` (String, `@id @default(uuid())`).
-- `action` (String): e.g. `'ISSUE_CREATED'`, `'STATUS_CHANGED'`, `'USER_LOGIN'`.
+- `action` (String): `'ISSUE_CREATED'`, `'ISSUE_ASSIGNED'`, `'STATUS_CHANGED'`, `'PRIORITY_CHANGED'`, `'ISSUE_DELETED'`, `'ISSUE_ESCALATED'`, `'USER_CREATED'` or `'ROLES_CHANGED'`.
 - `entityType` (String): e.g. `'ISSUE'`, `'USER'`.
 - `entityId` (String): Identifier of the affected record.
 - `actorId` (String, Optional, FK -> `User.id`).
 - `oldValues`, `newValues` (Json, Optional): State snapshots before and after update.
-- `ipAddress`, `userAgent` (String, Optional).
+- `ipAddress`, `userAgent` (String, Optional): Not filled in yet.
 - `createdAt` (DateTime, `@default(now())`).
+
+### 2.10 `RoundRobinCursor`
+Remembers who received the last automatically assigned issue.
+- `id` (String, `@id @default(uuid())`).
+- `poolKey` (String, `@unique`): `'global'` is the only pool in use.
+- `lastAssigneeId` (String, Optional): User id without a foreign key.
+- `updatedAt` (DateTime).
 
 ---
 
@@ -161,3 +173,9 @@ System-wide audit trail for sensitive actions and state modifications.
 | `IssueStatus` | `REPORTED`, `RECEIVED`, `ASSIGNED`, `ACCEPTED`, `IN_PROGRESS`, `ESCALATED`, `RESOLVED`, `VERIFIED`, `CLOSED`, `REJECTED` |
 | `IssueType` | `ISSUE`, `TASK` |
 | `CallStatus` | `RINGING`, `ACCEPTED`, `REJECTED`, `MISSED`, `ENDED`, `FAILED` |
+
+---
+
+## 4. Migrations, Indexes and Delete Rules
+
+There are none yet (`ISSUE-06` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)): no `prisma/migrations` folder, no index apart from the unique constraints (and one that duplicates a unique constraint), and no `onDelete` rule. Deleting an issue therefore removes its attachments, history and notifications explicitly, in one transaction (`BR-ISSUE-08`).
