@@ -4,6 +4,18 @@ This changelog records verified software modifications, architectural milestones
 
 ---
 
+## [1.5.0] — 2026-12-16
+
+### Team Radio
+- **Summary:** staff choose a frequency from 88.0 to 108.0, hold a button and talk; everybody on that frequency hears them. The sound goes through the API, so it needs no TURN relay and works on every network on which the app itself works. The database schema is unchanged. Deploy the API and the web app together.
+- **API:** new `RadioGateway` with the socket events `radio:*` ([`API_REFERENCE.md`](API_REFERENCE.md), rules in `BR-COMMS-05`). One person talks at a time, for up to a minute. Citizens are refused. Nothing is stored.
+- **Web app:** new page `/radio`. While the radio is on, a bar at the bottom of every other page shows it and has its own talk button. The radio returns after a reload or a lost connection, is silent during a call, and can keep the phone's screen on.
+- **Sound:** 16,000 samples a second, compressed to 8 KB a second (IMA ADPCM), so no codec support is needed from the browser. About 0.2 s from mouth to ear on one computer, plus the network.
+- **Verification:**
+  - `npm run test -w apps/api`: 547 of 547 tests in 22 files. `npm run lint -w apps/api`: no findings. Both production builds pass.
+  - Chrome against the real API, four people on two frequencies, and everything of 1.4.2 again: 137 of 137 checks.
+  - Not tested: real phones and mobile networks, Safari and Firefox, many listeners at once.
+
 ## [1.4.2] — 2026-12-16
 
 ### Calls, Live Map, Team Page, Dashboard, Session and Photo Storage: Finished and Tested

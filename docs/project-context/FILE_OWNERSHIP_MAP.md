@@ -26,6 +26,7 @@ This document maps engineering responsibilities directly to the implementing sou
 | **Issue Response Shape** | [`src/issues/issue-presenter.ts`](../../apps/api/src/issues/issue-presenter.ts) | Which fields leave the API; adds signed attachment links |
 | **Issue HTTP Endpoints** | [`src/issues/issues.controller.ts`](../../apps/api/src/issues/issues.controller.ts) | CRUD endpoints, file attachment upload, deletion |
 | **Real-Time Gateway & Sockets** | [`src/realtime/realtime.gateway.ts`](../../apps/api/src/realtime/realtime.gateway.ts) | Handshake token check, rooms, who receives which event, location relay, WebRTC signaling. Incoming messages are checked in [`payloads.ts`](../../apps/api/src/realtime/payloads.ts) |
+| **Team Radio (server)** | [`src/realtime/radio.gateway.ts`](../../apps/api/src/realtime/radio.gateway.ts) | Who is on which frequency, who may talk, passing on the sound. Both gateways share [`gateway-options.ts`](../../apps/api/src/realtime/gateway-options.ts) |
 | **WebSocket Auth Guard** | [`src/realtime/ws-auth.guard.ts`](../../apps/api/src/realtime/ws-auth.guard.ts) | Refuses messages from a socket without a verified user |
 | **SLA Escalation Engine** | [`src/escalation/escalation.service.ts`](../../apps/api/src/escalation/escalation.service.ts) | 30-min cron job for issues open over 2 hours and tasks past their deadline |
 | **User Hierarchy & Team Logic** | [`src/users/users.service.ts`](../../apps/api/src/users/users.service.ts) | Team and hierarchy queries, account creation, roles, stored locations |
@@ -50,8 +51,9 @@ This document maps engineering responsibilities directly to the implementing sou
 | **Live Interactive GIS Map** | [`src/app/map/page.tsx`](../../apps/web/src/app/map/page.tsx) | MapLibre GL map displaying live/stale staff positions from `/users/locations` and open issues with layer filters |
 | **Team Directory & Hierarchy** | [`src/app/team/page.tsx`](../../apps/web/src/app/team/page.tsx) | Staff directory, role/search filtering, call buttons, user creation modal (`ADMIN`/`SUPERVISOR`) with one-time password display |
 | **WebRTC Communications Panel**| [`src/app/calls/page.tsx`](../../apps/web/src/app/calls/page.tsx) | Contact search, call dialer (no call history yet) |
+| **Team Radio** | [`src/app/radio/page.tsx`](../../apps/web/src/app/radio/page.tsx) | Dial, talk button, who is tuned in, frequencies in use |
 | **Glassmorphism Landing Page** | [`src/app/landing/page.tsx`](../../apps/web/src/app/landing/page.tsx) | Showcase landing page with glassmorphism components |
-| **Global Layout & Providers** | [`src/app/layout.tsx`](../../apps/web/src/app/layout.tsx) | AuthProvider, SocketProvider, LocationSharingProvider, CallProvider, Sidebar |
+| **Global Layout & Providers** | [`src/app/layout.tsx`](../../apps/web/src/app/layout.tsx) | AuthProvider, SocketProvider, LocationSharingProvider, CallProvider, RadioProvider, Sidebar, RadioBar |
 
 ---
 
@@ -62,6 +64,7 @@ This document maps engineering responsibilities directly to the implementing sou
 | **`AuthProvider`** | [`AuthProvider.tsx`](../../apps/web/src/components/AuthProvider.tsx) | Sign-in form, renewal of the session before it expires, following other tabs |
 | **`SocketProvider`** | [`SocketProvider.tsx`](../../apps/web/src/components/SocketProvider.tsx) | Socket.io connection lifecycle, reconnection handling |
 | **`CallProvider`** | [`CallProvider.tsx`](../../apps/web/src/components/CallProvider.tsx) | One call from ringing to hang-up: peer connection, media streams, call window |
+| **`RadioProvider`** | [`RadioProvider.tsx`](../../apps/web/src/components/RadioProvider.tsx) | State of the radio, pressing and letting go, reconnecting, screen lock. [`RadioTalkButton.tsx`](../../apps/web/src/components/RadioTalkButton.tsx) and [`RadioBar.tsx`](../../apps/web/src/components/RadioBar.tsx) display it |
 | **`LocationSharingProvider`** | [`LocationSharingProvider.tsx`](../../apps/web/src/components/LocationSharingProvider.tsx) | The only place that reads GPS and sends the user's own position |
 | **`LocationSharingControl`** | [`LocationSharingControl.tsx`](../../apps/web/src/components/LocationSharingControl.tsx) | Button and status text for the provider; holds no state of its own |
 | **`Sidebar`** | [`Sidebar.tsx`](../../apps/web/src/components/Sidebar.tsx) | Navigation links, user profile pill, notification drawer |
@@ -76,6 +79,7 @@ This document maps engineering responsibilities directly to the implementing sou
 | **`fetchAPI`** | [`src/lib/api.ts`](../../apps/web/src/lib/api.ts) | Fetch wrapper with Bearer token header injection; session renewal shared between tabs; also `uploadIssueAttachment` and `getAttachmentUrl` |
 | **`useStaffLocations`** | [`src/lib/useStaffLocations.ts`](../../apps/web/src/lib/useStaffLocations.ts) | Staff positions for the dashboard and `/map`: first load, live updates, stale after 5 minutes |
 | **WebRTC helpers** | [`src/lib/webrtc.ts`](../../apps/web/src/lib/webrtc.ts) | STUN/TURN settings, opening microphone and camera, readable media errors, ringtone |
+| **Radio sound** | [`src/lib/radioAudio.ts`](../../apps/web/src/lib/radioAudio.ts) | Microphone and loudspeaker; [`radioCodec.ts`](../../apps/web/src/lib/radioCodec.ts) compresses, [`public/radio-audio.js`](../../apps/web/public/radio-audio.js) runs on the audio thread |
 | **Map worker copy** | [`scripts/copy-map-worker.mjs`](../../apps/web/scripts/copy-map-worker.mjs) | Copies the MapLibre worker into `public/` before `dev` and `build` |
 | **`upsertIssue`** | [`src/lib/issueList.ts`](../../apps/web/src/lib/issueList.ts) | Adds or replaces an issue in a list when a live event arrives |
 | **`getAllowedStatusOptions`** | [`src/lib/issueWorkflow.ts`](../../apps/web/src/lib/issueWorkflow.ts) | Computes legal next status transitions (`BR-ISSUE-02` / `BR-ISSUE-04`) for Issues, Tasks, and `IssueDetailModal` |

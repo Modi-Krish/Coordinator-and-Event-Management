@@ -50,7 +50,10 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
 - Socket.io acts as the signaling channel for SDP offers, answers, and ICE candidate exchanges.
 - **Current state:** working; calls between two strict networks need a TURN relay (`ISSUE-04`).
 
-### 3.6 Media Attachment Pipeline
+### 3.6 Team Radio
+- Staff on the same frequency hear whoever holds the talk button. The sound goes through the API, so no TURN relay is needed (`BR-COMMS-05`).
+
+### 3.7 Media Attachment Pipeline
 - Photos and videos are checked by content, stored on local disk or, on Render, in a private Supabase bucket, and served only through signed links that expire (`BR-ISSUE-09`).
 
 ---
@@ -90,6 +93,7 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
 | **Object-Level Access** | Fully Implemented | `apps/api/src/auth/authorization.service.ts:getIssueVisibilityFilter` |
 | **Live Map & Staff Tracking** | Working while the app is open | `apps/web/src/app/map/page.tsx` & `realtime.gateway.ts` |
 | **WebRTC Audio/Video Comms** | Working; no TURN relay (`ISSUE-04`), no call history | `apps/web/src/components/CallProvider.tsx` |
+| **Team Radio** | Working while the app is open (`ISSUE-32`) | `apps/api/src/realtime/radio.gateway.ts` |
 | **30-Min SLA Escalation Cron** | Fully Implemented | `apps/api/src/escalation/escalation.service.ts` |
 | **Audit Logging** | Working for issue and account changes; no screen to read it (`PLAN-02`) | `apps/api/prisma/schema.prisma:AuditLog` |
 | **File Storage** | Local disk and Supabase Storage; S3/R2 not implemented (`PLAN-01`) | `apps/api/src/storage/routing-storage.service.ts` |

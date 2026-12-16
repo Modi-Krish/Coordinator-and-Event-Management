@@ -31,7 +31,7 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 ### `ISSUE-04`: No TURN Relay for WebRTC
 - **Severity:** Medium.
 - **Evidence:** [`webrtc.ts`](../../apps/web/src/lib/webrtc.ts) uses public STUN servers unless a TURN relay is configured, and none is.
-- **Impact:** calls between two strict networks (common on mobile data and behind company firewalls) ring but do not connect. The call window then says so.
+- **Impact:** calls between two strict networks (common on mobile data and behind company firewalls) ring but do not connect. The call window then says so. The team radio (`BR-COMMS-05`) is not affected.
 - **Remedy:** open an account with a TURN provider, set `NEXT_PUBLIC_TURN_URL`, `NEXT_PUBLIC_TURN_USERNAME` and `NEXT_PUBLIC_TURN_CREDENTIAL` where the web app is built, and build it again. Anybody who opens the site can read these values, so use an account with a usage limit. Short-lived credentials issued by the API would be safer.
 
 ### `ISSUE-06`: No Migrations, Almost No Indexes, No `onDelete` Policy
@@ -49,7 +49,7 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 ### `ISSUE-09`: Open Sockets Keep Their Original Permissions
 - **Severity:** Medium.
 - **Evidence:** [`RealtimeGateway`](../../apps/api/src/realtime/realtime.gateway.ts) authenticates and joins rooms once, at connection time.
-- **Impact:** deactivating a user, changing roles or changing the hierarchy takes effect on the next HTTP request, but an already-open socket keeps receiving events, including live positions, until it reconnects. The other way round, a manager sees a newly added person move only after reconnecting.
+- **Impact:** deactivating a user, changing roles or changing the hierarchy takes effect on the next HTTP request, but an already-open socket keeps receiving events, including live positions and the team radio, until it reconnects. The other way round, a manager sees a newly added person move only after reconnecting.
 - **Remedy:** disconnect the user's sockets (`server.in('user:<id>').disconnectSockets()`) when any of these change.
 
 ### `ISSUE-10`: Account Management Is Partially Incomplete
@@ -65,7 +65,7 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 
 ### `ISSUE-12`: Single-Instance State
 - **Severity:** Medium (only matters when running more than one API instance).
-- **Evidence:** rate-limit counters, socket throttles and Socket.IO rooms live in process memory; there is no Redis adapter.
+- **Evidence:** rate-limit counters, socket throttles, Socket.IO rooms and the radio channels live in process memory; there is no Redis adapter.
 - **Impact:** with two instances, limits double and users on different instances miss each other's events. (Round-robin and escalation *are* safe across instances.)
 
 ### `ISSUE-13`: The Old E2E Suite Is Dangerous to Run
@@ -86,6 +86,15 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 ### `ISSUE-25`: Report Page
 - **Severity:** Medium.
 - **Evidence:** [`report/page.tsx`](../../apps/web/src/app/report/page.tsx) requires GPS with no manual alternative (blocking desktop users and anyone who denies permission), keeps the old location for "Report Another Issue", and always says the issue was assigned even when no coordinator is available.
+
+### `ISSUE-32`: Limits of the Team Radio
+- **Severity:** Medium.
+- **Evidence:** [`RadioProvider.tsx`](../../apps/web/src/components/RadioProvider.tsx) runs in the page. The server sends each listener a copy of the sound.
+- **Impact:**
+  - The radio works only while the app is open. A phone that is locked or shows another app may go silent; "Keep the screen on" only prevents automatic locking.
+  - While somebody talks, each listener costs about 9 KB a second of outgoing traffic, or roughly 30 MB per hour of speech. The number of listeners a free Render instance can serve has not been measured.
+  - An iPhone with its silent switch on may play nothing. Not tested.
+- **Remedy:** a native app (or wrapper) for listening in the background; Opus for a third of the traffic once all supported browsers can encode it.
 
 ### `ISSUE-28`: Misleading or Dead UI
 - **Severity:** Low.

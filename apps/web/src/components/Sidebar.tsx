@@ -99,6 +99,7 @@ export function Sidebar() {
 
   const unreadCount = notifications.filter(n => !n.isRead).length;
   const isCoordinatorUser = user?.designations?.map((d: string) => d.toUpperCase()).includes("COORDINATOR");
+  const canUseRadio = user?.roles?.some((r: string) => r !== "CITIZEN");
   // Whoever is being shared can always see it and stop it.
   const showLocationControl = isCoordinatorUser || sharingStatus !== "off";
 
@@ -194,6 +195,7 @@ export function Sidebar() {
           <NavItem href="/report" icon={<AlertOctagon size={19} />} label="Report Issue" active={pathname?.startsWith("/report")} onClick={() => setMobileMenuOpen(false)} />
           <NavItem href="/team" icon={<Users size={19} />} label="Team" active={pathname?.startsWith("/team")} onClick={() => setMobileMenuOpen(false)} />
           <NavItem href="/calls" icon={<PhoneCall size={19} />} label="Calls" active={pathname?.startsWith("/calls")} onClick={() => setMobileMenuOpen(false)} />
+          {canUseRadio && <NavItem href="/radio" icon={<Radio size={19} />} label="Radio" active={pathname?.startsWith("/radio")} onClick={() => setMobileMenuOpen(false)} />}
         </nav>
 
         <div className="pt-3 border-t border-[#1E293B] space-y-3 mt-auto">
@@ -255,6 +257,7 @@ export function Sidebar() {
           <NavItem href="/report" icon={<AlertOctagon size={20} />} label="Report Issue" active={pathname?.startsWith("/report")} />
           <NavItem href="/team" icon={<Users size={20} />} label="Team" active={pathname?.startsWith("/team")} />
           <NavItem href="/calls" icon={<PhoneCall size={20} />} label="Calls" active={pathname?.startsWith("/calls")} />
+          {canUseRadio && <NavItem href="/radio" icon={<Radio size={20} />} label="Radio" active={pathname?.startsWith("/radio")} />}
         </nav>
 
         <div className="p-4 border-t border-[#1E293B] space-y-3">

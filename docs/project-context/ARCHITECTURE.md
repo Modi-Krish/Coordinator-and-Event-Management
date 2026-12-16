@@ -149,9 +149,15 @@ Voice and video run browser to browser over WebRTC; the server only relays the s
 
 ---
 
+### 5.1 Team Radio
+
+The radio does not use WebRTC. The browser records in an AudioWorklet, compresses the sound and sends it over the existing Socket.IO connection; `RadioGateway` passes each packet on to everybody in the room `radio:<frequency>`. This costs server traffic, but works wherever the app works and needs no TURN relay. The player keeps a reserve of 0.15 to 0.5 s against uneven networks and skips sound that has piled up. See `BR-COMMS-05` and ADR-009.
+
+---
+
 ## 6. Known Architectural Constraints
 
-1. **Single Node WebSocket Gateway:** Socket.io currently runs in-memory without a Redis adapter (`@socket.io/redis-adapter`). Multiple backend instances would require Redis pub/sub.
+1. **Single Node WebSocket Gateway:** Socket.io currently runs in-memory without a Redis adapter (`@socket.io/redis-adapter`). Multiple backend instances would require Redis pub/sub, and a shared store for the radio channels.
 2. **No TURN Relay Configured:** Calls between two strict networks do not connect until one is (`ISSUE-04`).
 3. **File Storage:** Render's free plan wipes the local disk on every restart, so attachments go to a private Supabase bucket there. Setting `UPLOAD_DIR` switches back to disk and is safe only with a persistent disk.
 4. **Token Check on Every Request:** each REST call asks Supabase to validate the token (`ISSUE-07`).

@@ -1,14 +1,14 @@
 # Project Context Index
 
 **Repository:** `realtime-coordinator-system` (Coordinator & Issue Management Platform)  
-**Last Verified Revision:** `f0af8d1` plus the 1.4.2 changes ([`CHANGELOG.md`](CHANGELOG.md))  
-**Documentation Version:** 1.4.2 (December 2026)  
+**Last Verified Revision:** `7b97074` plus the 1.5.0 changes ([`CHANGELOG.md`](CHANGELOG.md))  
+**Documentation Version:** 1.5.0 (December 2026)  
 
 ---
 
 ## 1. Project Identity & Purpose
 
-The **Real-Time Coordinator and Issue Management System** is a mission-critical platform designed for campus, municipal, and institutional field operations. It enables citizens and staff to report localized civic and infrastructure issues, automates round-robin coordinator dispatch, tracks personnel live via GPS coordinates on interactive maps, supports WebRTC encrypted voice/video communication, and enforces automated two-hour hierarchical manager escalations. [`CURRENT_STATE.md`](CURRENT_STATE.md) says what works today and what has not been tested.
+The **Real-Time Coordinator and Issue Management System** is a mission-critical platform designed for campus, municipal, and institutional field operations. It enables citizens and staff to report localized civic and infrastructure issues, automates round-robin coordinator dispatch, tracks personnel live via GPS coordinates on interactive maps, supports WebRTC encrypted voice/video communication and a team radio, and enforces automated two-hour hierarchical manager escalations. [`CURRENT_STATE.md`](CURRENT_STATE.md) says what works today and what has not been tested.
 
 ---
 

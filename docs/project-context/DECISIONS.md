@@ -102,3 +102,15 @@ This document records the architectural and design decisions established in this
 - **Alternatives Considered:** cookie sessions, downloading every image with `fetch`, S3 presigned URLs (the same idea; they will replace this when `PLAN-01` is built).
 - **Consequences:** links stop working after an hour and the page must reload the issue to get new ones. Anyone who is given a link can open it until it expires. Production needs `UPLOAD_URL_SECRET`.
 - **Affected Modules:** `StorageModule`, `IssuesModule`.
+
+---
+
+## ADR-009: The Team Radio Goes Through the API, Not Through WebRTC
+
+- **Date:** December 2026
+- **Status:** Accepted
+- **Context:** Staff need to talk to everybody at once, also on mobile data, without an account at a TURN provider.
+- **Decision:** Send compressed sound over the existing Socket.IO connection and let the API pass it on. One person talks at a time. IMA ADPCM is used because it is about 100 lines of code and needs nothing from the browser.
+- **Alternatives Considered:** A WebRTC connection between every two people (fails on strict networks without TURN, and the speaker would upload once per listener). A media server such as mediasoup or LiveKit (better sound and less delay, but a separate server with open UDP ports, which the current host does not offer as far as known). Opus (a third of the traffic, but not every browser can encode it).
+- **Consequences:** No extra service or cost beyond traffic; works with one API instance only (`ISSUE-12`); the sound passes through the server; sound over TCP can stutter on bad networks.
+- **Affected Modules:** `RealtimeModule`; `RadioProvider` in the web app.

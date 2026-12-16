@@ -145,3 +145,14 @@ This document indexes all major features implemented in the repository, linking 
   - **Quick Status Transitions:** Quick action buttons (Accept, Start Work, Mark Resolved for coordinators; Verify, Close, Escalate, Reject for supervisors).
   - **Audit History Trail:** Chronological timeline showing state transitions, actor names, designations, and remarks.
   - **Integrated WebRTC Link:** One-click call to the assigned coordinator or reporter, if the calling policy allows it.
+
+---
+
+## 9. Feature: Team Radio (`FEAT-09`)
+
+- **Purpose:** Talk to everybody on the same frequency, like a walkie-talkie.
+- **Allowed Roles:** `STAFF`, `SUPERVISOR`, `ADMIN` (`BR-COMMS-05`).
+- **Frontend Entry Points:** `/radio` ([`apps/web/src/app/radio/page.tsx`](../../apps/web/src/app/radio/page.tsx)), and the radio bar on every other page while the radio is on.
+- **Components:** [`RadioProvider.tsx`](../../apps/web/src/components/RadioProvider.tsx), [`RadioTalkButton.tsx`](../../apps/web/src/components/RadioTalkButton.tsx), [`RadioBar.tsx`](../../apps/web/src/components/RadioBar.tsx).
+- **Backend:** [`RadioGateway`](../../apps/api/src/realtime/radio.gateway.ts), socket events `radio:*`. No endpoints and no database entities.
+- **Limits:** `ISSUE-32`.

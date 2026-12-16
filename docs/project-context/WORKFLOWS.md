@@ -121,3 +121,13 @@ The recipients are the assignee's active direct managers. If there are none, or 
 5. **Termination:** Declining or ending the call, closing the page, or 45 seconds without an answer sends `call:reject` with the reason. Both browsers release the microphone and camera.
 
 The API can also record calls (`POST /calls/initiate`, `PATCH /calls/:id/status`, `GET /calls`). The web app does not use these endpoints yet, so there is no call history.
+
+---
+
+## 5. Workflow: Team Radio
+
+1. **Tune in:** A staff member opens `/radio`, sets a frequency or picks one that is in use, and switches on. The browser sends `radio:join`.
+2. **Talk:** They hold the button (or the space bar). The browser opens the microphone and asks for the frequency with `radio:talk`. The button shows "On air" once it is theirs; what was said in between is sent along.
+3. **Listen:** Everybody else on the frequency hears the voice and sees the name. Their own button shows "Listening", and pressing it says who is talking.
+4. **Finish:** Letting go sends another 0.2 s, closes the microphone and frees the frequency with `radio:release`. The others hear a short tone.
+5. **Interruptions:** Losing the connection, hiding the page or a call ends the transmission. After a reconnect or a reload the browser tunes in again by itself.

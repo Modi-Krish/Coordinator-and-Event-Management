@@ -12,7 +12,7 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    // Copied from packages, not our code.
+    // The map worker (copied from a package) and the radio's audio worklet (plain JavaScript).
     "public/**",
   ]),
 ]);

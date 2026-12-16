@@ -244,3 +244,24 @@ Every handler validates its payload and replies with an acknowledgement `{ statu
 | `call:signal` | `user:<targetUserId>` | `{ fromUserId, callId?, callerName (server-derived), isVideo?, signal }` |
 | `call:accepted` / `call:rejected` | `user:<callerId>` | `{ responderId, callId?, reason? }` |
 | `call:handled` | the sender's own other connections | `{ peerId, callId? }`: answered or ended in another tab, stop ringing |
+
+### 8.5 Team radio (`RadioGateway`, `BR-COMMS-05`)
+Same connection and authentication as above. All state is in memory.
+
+| Event (client → server) | Payload | Ack |
+| :--- | :--- | :--- |
+| `radio:join` | `{ frequency: number }` (88.0–108.0, steps of 0.1) | `{ status: 'ok', frequency, listeners: [{ id, name }], speaker: { id, name } \| null }` · `invalid` · `forbidden` (citizens) · `rate_limited` (40 per 10 s). Leaves the previous frequency. Send it again after every reconnect. |
+| `radio:leave` | – | `ok` |
+| `radio:active` | – | `{ status: 'ok', channels: [{ frequency, listeners }] }` · `forbidden` |
+| `radio:talk` | – | `ok` · `{ status: 'busy', speaker }` · `not_tuned` |
+| `radio:audio` | one binary packet, 5–1024 bytes | none. Dropped unless the sender is the speaker; at most 150 per 5 s. |
+| `radio:release` | – | `ok` |
+
+| Event (server → client) | Audience | Payload |
+| :--- | :--- | :--- |
+| `radio:state` | everybody on the frequency | `{ frequency, listeners, speaker }`, whenever one of them changes |
+| `radio:audio` | everybody on the frequency except the speaker | the packet, unchanged |
+| `radio:cut_off` | the speaker | `{ reason: 'time_limit' \| 'no_sound' }` |
+| `radio:replaced` | the person's other connection | –: the radio was switched on elsewhere |
+
+**Packet:** 60 ms of sound at 16,000 samples a second, IMA ADPCM: `int16` first sample (little endian), `uint8` step index, one unused byte, then 480 bytes with two samples each (low half first). See [`radioCodec.ts`](../../apps/web/src/lib/radioCodec.ts).

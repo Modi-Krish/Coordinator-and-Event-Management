@@ -161,6 +161,14 @@ Rules marked **(default — confirm with product)** are sensible defaults chosen
 ### BR-COMMS-04: Notification Ownership
 - **Rule:** a notification can only be marked read by its recipient; for anyone else the id behaves like a non-existent one (`404`).
 
+### BR-COMMS-05: Team Radio **(default — confirm with product: who may use it)**
+- **Rule:** everybody tuned in to a frequency hears whoever is talking on it, and nobody else does. Frequencies run from 88.0 to 108.0 in steps of 0.1; a frequency needs no setting up.
+- **Who:** staff, supervisors and administrators, on every frequency. Citizens can neither listen nor see what is in use. The calling policy (`BR-COMMS-02`) does not apply: on the radio, coordinators can talk to each other.
+- **One at a time:** the first to press the button has the frequency until they let go. Others are told who is talking. A transmission ends after 60 seconds, or after 3 seconds without sound.
+- **One place per person:** switching the radio on in a second tab or device switches it off in the first.
+- **Privacy:** the sound is relayed and never stored or logged. Everybody can see who is tuned in. It is encrypted on the way to and from the server, but not end to end: it passes through the API.
+- **Enforcement:** [`RadioGateway`](../../apps/api/src/realtime/radio.gateway.ts).
+
 ---
 
 ## 5. Platform Invariants (`BR-PLATFORM`)

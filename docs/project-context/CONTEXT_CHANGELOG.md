@@ -4,6 +4,15 @@ This document tracks updates and modifications to the persistent engineering kno
 
 ---
 
+## [v1.5.0] — 2026-12-16
+### Team Radio
+- **Trigger:** User request for calls that work like a radio frequency and need no TURN account.
+- **Documents Updated:**
+  - `BUSINESS_RULES.md`: `BR-COMMS-05`. `API_REFERENCE.md`: section 8.5. `ARCHITECTURE.md`: section 5.1. `WORKFLOWS.md`: section 5. `DECISIONS.md`: ADR-009.
+  - `FEATURE_CATALOG.md` (`FEAT-09`), `PROJECT_OVERVIEW.md`, `PROJECT_INDEX.md`, `FILE_OWNERSHIP_MAP.md`, `REPOSITORY_MAP.md`: the new feature and its files.
+  - `KNOWN_ISSUES.md`: `ISSUE-04`, `ISSUE-09` and `ISSUE-12` mention the radio; new `ISSUE-32` (limits of the radio).
+  - `CURRENT_STATE.md`, `CHANGELOG.md`: 1.5.0 and its test results.
+
 ## [v1.4.2] — 2026-12-16
 ### Six Repaired Features: Documents Brought in Line With the Code
 - **Trigger:** User request to finish the six items that still did not work (calls, live map, Team page, dashboard figures, sign-out after an hour, lost photos).

@@ -5,6 +5,8 @@ import { AuthProvider } from "@/components/AuthProvider";
 import { SocketProvider } from "@/components/SocketProvider";
 import { CallProvider } from "@/components/CallProvider";
 import { LocationSharingProvider } from "@/components/LocationSharingProvider";
+import { RadioProvider } from "@/components/RadioProvider";
+import { RadioBar } from "@/components/RadioBar";
 
 export const metadata: Metadata = {
   title: "Real-Time Coordinator",
@@ -31,12 +33,17 @@ export default function RootLayout({
           <SocketProvider>
             <LocationSharingProvider>
               <CallProvider>
-                <div className="flex flex-col md:flex-row h-full w-full overflow-hidden min-w-0">
-                  <Sidebar />
-                  <main className="flex-1 min-w-0 overflow-y-auto p-3.5 sm:p-5 md:p-8">
-                    {children}
-                  </main>
-                </div>
+                <RadioProvider>
+                  <div className="flex flex-col md:flex-row h-full w-full overflow-hidden min-w-0">
+                    <Sidebar />
+                    <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                      <main className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 md:p-8">
+                        {children}
+                      </main>
+                      <RadioBar />
+                    </div>
+                  </div>
+                </RadioProvider>
               </CallProvider>
             </LocationSharingProvider>
           </SocketProvider>

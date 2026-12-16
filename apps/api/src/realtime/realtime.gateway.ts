@@ -13,9 +13,9 @@ import { Role } from '@prisma/client';
 import { Server, Socket } from 'socket.io';
 import { AuthorizationService } from '../auth/authorization.service';
 import { extractBearerToken } from '../common/bearer';
-import { isAllowedOrigin } from '../common/env';
 import { SupabaseAdminService } from '../common/supabase-admin.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { GATEWAY_OPTIONS } from './gateway-options';
 import {
   parseCallPeerPayload,
   parseCallSignalPayload,
@@ -68,13 +68,7 @@ function canManageOthers(user: SocketUser): boolean {
   );
 }
 
-@WebSocketGateway({
-  cors: {
-    // Allow-list, evaluated per request (never `*`).
-    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) =>
-      callback(null, isAllowedOrigin(origin)),
-  },
-})
+@WebSocketGateway(GATEWAY_OPTIONS)
 export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
   server: Server;

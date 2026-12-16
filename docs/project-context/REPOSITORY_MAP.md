@@ -107,6 +107,8 @@ apps/api/
     ├── realtime/                      # WebSocket & WebRTC Gateway
     │   ├── realtime.module.ts         # Realtime module definition
     │   ├── realtime.gateway.ts        # Handshake auth, rooms, event audiences, signaling
+    │   ├── radio.gateway.ts           # Team radio: channels, whose turn it is, relayed sound
+    │   ├── gateway-options.ts         # Server options shared by both gateways
     │   ├── payloads.ts                # Checks incoming socket messages
     │   ├── ws-auth.guard.ts           # Refuses messages without a verified user
     │   └── realtime.integration.spec.ts # Gateway tested over a real socket connection
@@ -140,13 +142,14 @@ apps/web/
 ├── tsconfig.json                      # TypeScript configuration
 ├── public/                            # Static assets
 │   ├── maplibre-worker.mjs            # Local MapLibre web worker (copied by the script below, do not edit)
-│   └── maplibre-gl-shared.mjs         # Part of the same worker
+│   ├── maplibre-gl-shared.mjs         # Part of the same worker
+│   └── radio-audio.js                 # Recording and playback of the team radio (AudioWorklet)
 ├── scripts/
 │   └── copy-map-worker.mjs            # Runs before "dev" and "build"
 │
 └── src/
     ├── app/                           # Next.js App Router Structure
-    │   ├── layout.tsx                 # Root layout (Auth, Socket, Location, Call providers, Sidebar)
+    │   ├── layout.tsx                 # Root layout (Auth, Socket, Location, Call, Radio providers, Sidebar)
     │   ├── loading.tsx                # Global loading fallback indicator
     │   ├── globals.css                # Global stylesheet, custom glassmorphism & crypto theme
     │   ├── page.tsx                   # Main Dashboard: Incident metrics & interactive map
@@ -160,6 +163,8 @@ apps/web/
     │   │   └── page.tsx               # Team member directory, direct reports, add user modal
     │   ├── calls/
     │   │   └── page.tsx               # Contact list and dialer (no call history yet)
+    │   ├── radio/
+    │   │   └── page.tsx               # Team radio
     │   ├── map/
     │   │   └── page.tsx               # Live map: staff positions and open issues
     │   └── landing/
@@ -170,6 +175,9 @@ apps/web/
     │   ├── IssueDetailModal.tsx       # Issue details, status steps, photos, history
     │   ├── LocationSharingControl.tsx # Button and status for sharing the user's position
     │   ├── LocationSharingProvider.tsx # Reads GPS and sends the user's position
+    │   ├── RadioProvider.tsx          # Team radio: state, talking, listening
+    │   ├── RadioTalkButton.tsx        # Hold-to-talk button
+    │   ├── RadioBar.tsx               # The radio on all other pages
     │   ├── Sidebar.tsx                # Primary navigation sidebar & live notification drawer
     │   ├── SocketProvider.tsx         # Socket.io client connection and state wrapper
     │   └── CallProvider.tsx           # WebRTC peer connection manager, audio/video modal
@@ -179,6 +187,8 @@ apps/web/
         ├── issueList.ts               # Adds or replaces an issue in a list on live events
         ├── issueWorkflow.ts           # Status steps offered in menus (mirrors BR-ISSUE-02)
         ├── useCurrentUser.ts          # Signed-in user and role checks (display only)
+        ├── radioAudio.ts              # Microphone and loudspeaker of the radio
+        ├── radioCodec.ts              # Compresses the sound (IMA ADPCM)
         ├── useStaffLocations.ts       # Staff positions for the dashboard and the map
         ├── webrtc.ts                  # STUN/TURN settings, microphone and camera, ringtone
         └── utils.ts                   # Styling utilities (clsx, tailwind-merge)

@@ -82,3 +82,21 @@ export function parseCallPeerPayload(data: unknown): CallPeerPayload | null {
       typeof data.reason === 'string' && CALL_END_REASONS.has(data.reason) ? data.reason : undefined,
   };
 }
+
+/** The dial of the team radio: 88.0 to 108.0 in steps of 0.1, like an FM radio. */
+export const RADIO_MIN = 88;
+export const RADIO_MAX = 108;
+/** One packet is 60 ms of sound in 484 bytes; leave some room for other clients. */
+export const MAX_RADIO_PACKET_BYTES = 1024;
+
+export function parseRadioFrequency(data: unknown): number | null {
+  if (!isRecord(data) || !isFiniteNumber(data.frequency)) return null;
+  const { frequency } = data;
+  const rounded = Math.round(frequency * 10) / 10;
+  if (Math.abs(rounded - frequency) > 1e-6 || rounded < RADIO_MIN || rounded > RADIO_MAX) return null;
+  return rounded;
+}
+
+export function parseRadioAudio(data: unknown): Buffer | null {
+  return Buffer.isBuffer(data) && data.length > 4 && data.length <= MAX_RADIO_PACKET_BYTES ? data : null;
+}
