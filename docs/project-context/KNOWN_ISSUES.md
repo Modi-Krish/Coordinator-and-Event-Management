@@ -10,7 +10,7 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 
 | ID | Action | Why |
 | :--- | :--- | :--- |
-| `OPS-01` | **First of all:** replace the Supabase service-role key, the Supabase JWT secret and the database password (steps below). | The root `.env` file was committed from 3 to 15 October 2026, and an old version of `apps/api/migrate.js` contained the service-role key. Deleting the files did not remove them from the git history. Until the values are replaced, anyone who can read the repository can read and change all data and sign in as any user. |
+| `OPS-01` | **First of all:** replace the Supabase service-role key, the Supabase JWT secret and the database password (steps below). | The root `.env` file was committed from 3 to 15 October 2026, and an old version of `apps/api/migrate.js` contained the service-role key. Both files were removed from the history of all branches on 2026-12-16, but the repository was public until then, and GitHub still shows the old commits to anybody who knows their number. Until the values are replaced, anyone who has them can read and change all data and sign in as any user. |
 | `OPS-02` | Find out whether `migrate.js` or `custom-seed.js` was ever run against production. Accounts ending in `@test.com` under Authentication → Users in Supabase mean that the seed was. | Both gave every account the same, easily guessed password, and five of the seed's accounts are admins. Delete those accounts or give them new passwords. |
 | `OPS-03` | Set `WEB_ORIGIN` (the web app's origin) on the API host **before** deploying this version. | The API now refuses to start in production without it. Render always counts as production. |
 
@@ -22,7 +22,7 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 4. **Settings → JWT Keys:** migrate the JWT secret, rotate to the new key, then revoke the legacy secret. Nothing in this repository depends on it.
 5. **Database → Settings:** reset the database password, and update `DATABASE_URL` and `DIRECT_URL` in the same two places straight away.
 6. Set `UPLOAD_URL_SECRET` to a new random value. `JWT_SECRET` leaked as well and would otherwise be used in its place. Versions before 1.4.0 do not start without `JWT_SECRET`, so delete it from the host only after deploying 1.4.0.
-7. Last, remove `.env`, `apps/api/migrate.js` and `apps/api/uploads/` from the git history (for example with `git filter-repo`) and force-push; everybody then has to clone again. This is only clean-up: replacing the values is what makes the leaked ones useless.
+7. Last, ask GitHub Support to remove the cached old commits. (The files were removed from the history on 2026-12-16; every older copy of the repository has to be cloned again.) This is only clean-up: replacing the values is what makes the leaked ones useless.
 
 ---
 
@@ -114,7 +114,7 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 
 | ID | What it was | Resolved |
 | :--- | :--- | :--- |
-| `ISSUE-01` | Credentials in the repository (`.env`, `migrate.js`) | `.env` was removed on 2026-10-15 and `migrate.js` on 2026-12-15. **Both are still in the git history, and the values are still valid: `OPS-01`.** |
+| `ISSUE-01` | Credentials in the repository (`.env`, `migrate.js`) | `.env` was removed on 2026-10-15 and `migrate.js` on 2026-12-15. Both were removed from the git history on 2026-12-16. **The values must still be replaced: `OPS-01`.** |
 | `ISSUE-02` | `prisma/seed.ts` incompatible with the schema | 2026-12-15 — replaced, together with `quick-seed.js` and `custom-seed.js`, by the guarded `prisma/dev-seed.js`. **Accounts they created may still exist: `OPS-02`.** |
 | `ISSUE-03` | Unused catch parameter in `realtime.gateway.ts` | 2026-12-15 — lint is clean (0 warnings) |
 | `ISSUE-27` | Task deadlines were stored shifted by the user's time-zone difference (the form sent a local time without a zone, and the server read it as its own) | 2026-12-15 — the form sends the exact moment. Tasks created earlier keep their shifted deadline. |

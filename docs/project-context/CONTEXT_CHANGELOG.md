@@ -4,6 +4,11 @@ This document tracks updates and modifications to the persistent engineering kno
 
 ---
 
+## [v1.5.1] — 2026-12-16
+### Secrets Removed From the Git History
+- **Trigger:** User request. `.env` and `apps/api/migrate.js` were removed from all commits; nothing else changed, and all commit numbers are new.
+- **Documents Updated:** `KNOWN_ISSUES.md` (`OPS-01`, `ISSUE-01`), `CURRENT_STATE.md` (branch, deployment).
+
 ## [v1.5.0] — 2026-12-16
 ### Team Radio
 - **Trigger:** User request for calls that work like a radio frequency and need no TURN account.

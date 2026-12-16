@@ -1,7 +1,7 @@
 # Current Repository State
 
 **Verification Date:** December 16, 2026  
-**Git Branch:** `fix/calls-map-session-storage`, with 1.4.2 and 1.5.0, based on `f0af8d1`  
+**Git Branch:** `main`, commit `480e549` (1.5.0). The history was rewritten on 2026-12-16, so older commit numbers in these documents no longer exist.  
 **Latest Verification:** 547 passing tests (Vitest, 22 files), 0 lint findings (Oxlint), API and web production builds passing.
 
 ---
@@ -22,7 +22,7 @@
 | 1.4.0: API start-up with Render's settings, including losing the database and getting it back | 27 of 27 |
 
 - **Not tested yet:** the real Supabase project (sign-in, storage, connection pooler), which was simulated in every check above; a real TURN relay; real phones and mobile networks; Safari and Firefox.
-- **Deployment:** commit `f0af8d1` (1.4.0 and part of 1.4.1) is on `origin/main`; whether the host deployed it has not been checked. 1.4.2 and 1.5.0 are on branch `fix/calls-map-session-storage` and not deployed. Deploy the API and the web app together. `OPS-01` to `OPS-03` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) come first.
+- **Deployment:** the API runs 1.5.0 on Render since 2026-12-16. The web app's host has not been checked. `OPS-01` and `OPS-02` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) are still open.
 
 ---
 
@@ -58,7 +58,7 @@
 
 Details are in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 
-1. **Leaked credentials, to be replaced now:** the Supabase keys and the database password are in the git history (`OPS-01`).
+1. **Leaked credentials, to be replaced now:** the Supabase keys and the database password were public in the git history until 2026-12-16 (`OPS-01`).
 2. **Owner actions before deploying:** find out whether accounts with the old shared passwords exist on production (`OPS-02`), set `WEB_ORIGIN` on the API host (`OPS-03`).
 3. **High-severity issues:** no migrations or indexes (`ISSUE-06`), a Supabase call on every request (`ISSUE-07`), incomplete account management (`ISSUE-10`), the dangerous old e2e suite (`ISSUE-13`).
 
