@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BadRequestException,
   ConflictException,
+  Logger,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -110,6 +111,28 @@ describe('SupabaseAdminService', () => {
       await expect(service.verifyAccessToken('t')).rejects.toThrow(ServiceUnavailableException);
       await expect(service.refreshSession('r')).rejects.toThrow(ServiceUnavailableException);
       await expect(service.signInWithPassword('a@b.co', 'pw')).rejects.toThrow(ServiceUnavailableException);
+    });
+  });
+
+  describe('a key of this server that Supabase refuses', () => {
+    // Supabase answers 401 for it, like for a bad token. Passing that on signed
+    // everybody out and looked like a wrong password.
+    it.each(['Invalid API key', 'Legacy API keys are disabled'])('"%s" is 503, never 401, and is logged', async (message) => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const refused = { name: 'AuthApiError', status: 401, message };
+      client.auth.getUser.mockResolvedValue({ data: { user: null }, error: refused });
+      client.auth.refreshSession.mockResolvedValue({ data: { user: null, session: null }, error: refused });
+      client.auth.signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: refused });
+      client.auth.admin.createUser.mockResolvedValue({ data: { user: null }, error: refused });
+
+      await expect(service.verifyAccessToken('t')).rejects.toThrow(ServiceUnavailableException);
+      await expect(service.refreshSession('r')).rejects.toThrow(ServiceUnavailableException);
+      await expect(service.signInWithPassword('a@b.co', 'pw')).rejects.toThrow(ServiceUnavailableException);
+      await expect(service.createUser({ email: 'a@b.co', password: 'pw' })).rejects.toThrow(ServiceUnavailableException);
+
+      expect(warn).toHaveBeenCalledTimes(4);
+      for (const [line] of warn.mock.calls) expect(line).toContain(message);
+      warn.mockRestore();
     });
   });
 

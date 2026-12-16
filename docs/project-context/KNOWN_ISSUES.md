@@ -17,7 +17,7 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 **Steps for `OPS-01`** (menu names in Supabase may differ slightly; its own guide is [Rotate leaked API keys](https://supabase.com/docs/guides/security/rotate-leaked-api-keys)):
 
 1. **Settings → API Keys:** create a new secret key and a new publishable key. The old-style keys cannot be replaced one by one any more, and Supabase plans to retire them in early 2027 anyway.
-2. On the API host and in `apps/api/.env`, put the secret key in `SUPABASE_SERVICE_ROLE_KEY` and the publishable key in `NEXT_PUBLIC_SUPABASE_ANON_KEY`. Old and new keys work side by side, so nothing breaks yet. Check that signing in works and, with a test address, that `POST /auth/register` does: the new keys have not been tried with this project.
+2. On the API host and in `apps/api/.env`, put the secret key in `SUPABASE_SERVICE_ROLE_KEY` and the publishable key in `NEXT_PUBLIC_SUPABASE_ANON_KEY`. Old and new keys work side by side, so nothing breaks yet. Check that signing in works and, with a test address, that `POST /auth/register` does: the new keys have not been tried with this project. If Supabase refuses a key, the API answers `503` and logs "Invalid API key"; up to 1.5.0 it answers `401`, like for a wrong password or an expired session.
 3. **Settings → API Keys:** deactivate the legacy `anon` and `service_role` keys. This can be undone if something still needs them.
 4. **Settings → JWT Keys:** migrate the JWT secret, rotate to the new key, then revoke the legacy secret. Nothing in this repository depends on it.
 5. **Database → Settings:** reset the database password, and update `DATABASE_URL` and `DIRECT_URL` in the same two places straight away.

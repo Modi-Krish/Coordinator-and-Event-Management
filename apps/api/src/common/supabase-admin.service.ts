@@ -38,11 +38,16 @@ interface AuthErrorLike {
  * fault. All users share this server's address as far as Supabase is concerned,
  * so a 429 says nothing about the token or password it answered: treating it as
  * a refusal would sign people out.
+ *
+ * The same goes for "Invalid API key" and "Legacy API keys are disabled" (401):
+ * Supabase refuses this server, not the user. Passing that on as a 401 looked like
+ * a wrong password or an expired session, for everybody at once.
  */
 function isTransient(error: AuthErrorLike | null | undefined): boolean {
   if (!error) return false;
   return (
     error.name === 'AuthRetryableFetchError' ||
+    (error.status === 401 && /api key/i.test(error.message ?? '')) ||
     (typeof error.status === 'number' && (error.status === 0 || error.status === 429 || error.status >= 500))
   );
 }
@@ -193,6 +198,7 @@ export class SupabaseAdminService {
     const { data, error } = result;
     if (error || !data.user) {
       if (isTransient(error)) {
+        this.logger.warn(`createUser unavailable: ${error?.message}`);
         throw new ServiceUnavailableException('Authentication service unavailable');
       }
       const code = error?.code ?? '';

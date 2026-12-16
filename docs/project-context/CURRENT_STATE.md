@@ -2,13 +2,13 @@
 
 **Verification Date:** December 16, 2026  
 **Git Branch:** `main`, commit `480e549` (1.5.0). The history was rewritten on 2026-12-16, so older commit numbers in these documents no longer exist.  
-**Latest Verification:** 547 passing tests (Vitest, 22 files), 0 lint findings (Oxlint), API and web production builds passing.
+**Latest Verification:** 549 passing tests (Vitest, 22 files), 0 lint findings (Oxlint), API and web production builds passing.
 
 ---
 
 ## 1. Operational Status
 
-- **Automated Tests:** `npm run test -w apps/api` passes 547/547 tests in 22 files. They use fakes for the database and Supabase, so they need no settings.
+- **Automated Tests:** `npm run test -w apps/api` passes 549/549 tests in 22 files. They use fakes for the database and Supabase, so they need no settings.
 - **Linter Status:** `npm run lint -w apps/api` reports nothing. The web app's own lint still reports 69 older errors, mostly `any` types.
 - **Builds:** both production builds pass. The API also builds and starts in a clean copy with Render's commands on Node.js 22.12, 24.21 and 26.
 - **One-off checks** (the scripts are not in the repository):
@@ -22,7 +22,7 @@
 | 1.4.0: API start-up with Render's settings, including losing the database and getting it back | 27 of 27 |
 
 - **Not tested yet:** the real Supabase project (sign-in, storage, connection pooler), which was simulated in every check above; a real TURN relay; real phones and mobile networks; Safari and Firefox.
-- **Deployment:** the API runs 1.5.0 on Render since 2026-12-16. The web app's host has not been checked. `OPS-01` and `OPS-02` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) are still open.
+- **Deployment:** the API runs 1.5.0 on Render since 2026-12-16. 1.5.1 (a refused Supabase key is `503`, not `401`) is not deployed yet. The web app's host has not been checked. `OPS-01` and `OPS-02` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) are still open.
 
 ---
 

@@ -4,6 +4,11 @@ This document tracks updates and modifications to the persistent engineering kno
 
 ---
 
+## [v1.5.2] — 2026-12-16
+### Refused Supabase Key
+- **Trigger:** `401` on every page of the live site after the Supabase keys were replaced on Render.
+- **Documents Updated:** `CHANGELOG.md` (1.5.1), `CURRENT_STATE.md` (tests, deployment), `KNOWN_ISSUES.md` (`OPS-01`, how to recognise a wrong key).
+
 ## [v1.5.1] — 2026-12-16
 ### Secrets Removed From the Git History
 - **Trigger:** User request. `.env` and `apps/api/migrate.js` were removed from all commits; nothing else changed, and all commit numbers are new.
