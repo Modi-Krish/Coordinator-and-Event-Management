@@ -17,6 +17,7 @@ describe('UsersService - Location Sharing & Team Visibility', () => {
   let mockPrisma: any;
   let mockAuthService: any;
   let mockSupabase: any;
+  let mockRealtime: any;
 
   beforeEach(() => {
     mockPrisma = {
@@ -35,8 +36,9 @@ describe('UsersService - Location Sharing & Team Visibility', () => {
     };
 
     mockSupabase = { createUser: vi.fn(), deleteUser: vi.fn() };
+    mockRealtime = { announceSharing: vi.fn() };
 
-    service = new UsersService(mockPrisma, mockAuthService, mockSupabase);
+    service = new UsersService(mockPrisma, mockAuthService, mockSupabase, mockRealtime);
   });
 
   describe('setLocationSharing', () => {
@@ -55,6 +57,17 @@ describe('UsersService - Location Sharing & Team Visibility', () => {
         select: expect.any(Object),
       });
       expect(res.locationSharingEnabled).toBe(true);
+    });
+
+    it('tells the live channel, after the change was stored and never when it was not', async () => {
+      mockPrisma.user.update.mockResolvedValue({ id: 'coord-1', locationSharingEnabled: false });
+      await service.setLocationSharing('coord-1', false);
+      expect(mockRealtime.announceSharing).toHaveBeenCalledExactlyOnceWith('coord-1', false);
+
+      mockRealtime.announceSharing.mockClear();
+      mockPrisma.user.update.mockRejectedValue(new Error('db down'));
+      await expect(service.setLocationSharing('coord-1', true)).rejects.toThrow('db down');
+      expect(mockRealtime.announceSharing).not.toHaveBeenCalled();
     });
   });
 
@@ -99,6 +112,17 @@ describe('UsersService - Location Sharing & Team Visibility', () => {
 
       const list = await service.getTeamLocations(supervisor);
       expect(list[0].locationStatus).toBe('STALE');
+    });
+
+    it('reports the age of the position, so browsers need not trust their own clock', async () => {
+      mockPrisma.user.findMany.mockResolvedValue([
+        { id: 'a', locationSharingEnabled: true, lastLocationAt: new Date(Date.now() - 90_000) },
+        { id: 'b', locationSharingEnabled: true, lastLocationAt: null },
+      ]);
+      const [known, unknown] = await service.getTeamLocations(supervisor);
+      expect(known.locationAgeMs).toBeGreaterThanOrEqual(90_000);
+      expect(known.locationAgeMs).toBeLessThan(95_000);
+      expect(unknown.locationAgeMs).toBeNull();
     });
 
     it('includes latest coordinates only when location sharing is enabled', async () => {
@@ -202,7 +226,12 @@ describe('UsersService - account provisioning', () => {
       createUser: vi.fn().mockResolvedValue({ id: 'new-user-id' }),
       deleteUser: vi.fn().mockResolvedValue(undefined),
     };
-    service = new UsersService(prisma, { canViewUserLocation: vi.fn() } as any, supabase);
+    service = new UsersService(
+      prisma,
+      { canViewUserLocation: vi.fn() } as any,
+      supabase,
+      { announceSharing: vi.fn() } as any,
+    );
   });
 
   describe('createUser', () => {

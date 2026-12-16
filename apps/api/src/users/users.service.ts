@@ -13,6 +13,7 @@ import { ROLE_RANK, SUPERVISOR_GRANTABLE_DESIGNATIONS } from '../common/designat
 import { isUniqueViolation } from '../common/prisma-errors';
 import { SupabaseAdminService } from '../common/supabase-admin.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import type { CreateUserDto, UpdateRolesDto } from './dto/users.dto';
 
 // Staleness threshold: 5 minutes
@@ -55,6 +56,7 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly authorizationService: AuthorizationService,
     private readonly supabase: SupabaseAdminService,
+    private readonly realtime: RealtimeGateway,
   ) {}
 
   /**
@@ -285,11 +287,13 @@ export class UsersService {
 
   /** Toggle location sharing on/off for the current user. */
   async setLocationSharing(userId: string, enabled: boolean) {
-    return this.prisma.user.update({
+    const updated = await this.prisma.user.update({
       where: { id: userId },
       data: { locationSharingEnabled: enabled },
       select: { id: true, name: true, locationSharingEnabled: true, lastLocationAt: true },
     });
+    this.realtime.announceSharing(userId, enabled);
+    return updated;
   }
 
   /** Get location status of users visible to the requesting supervisor. */
@@ -329,12 +333,14 @@ export class UsersService {
 
     return targetUsers.map((u) => {
       let locationStatus: LocationStatus = 'UNAVAILABLE';
+      // Sent along so that the browser can keep ageing the position without
+      // comparing its own clock, which may be wrong, with the server's.
+      const locationAgeMs = u.lastLocationAt ? now - new Date(u.lastLocationAt).getTime() : null;
 
       if (!u.locationSharingEnabled) {
         locationStatus = 'SHARING_DISABLED';
-      } else if (u.lastLocationAt) {
-        const ageMs = now - new Date(u.lastLocationAt).getTime();
-        locationStatus = ageMs <= LOCATION_STALE_THRESHOLD_MS ? 'LIVE' : 'STALE';
+      } else if (locationAgeMs !== null) {
+        locationStatus = locationAgeMs <= LOCATION_STALE_THRESHOLD_MS ? 'LIVE' : 'STALE';
       }
 
       const latest = u.locationSharingEnabled ? u.locationHistory?.[0] : undefined;
@@ -346,6 +352,7 @@ export class UsersService {
         status: u.status,
         locationSharingEnabled: u.locationSharingEnabled,
         lastLocationAt: u.lastLocationAt,
+        locationAgeMs,
         locationStatus,
         lat: latest?.latitude ?? null,
         lng: latest?.longitude ?? null,

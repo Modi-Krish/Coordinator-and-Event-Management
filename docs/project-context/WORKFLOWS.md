@@ -99,26 +99,25 @@ The recipients are the assignee's active direct managers. If there are none, or 
 ## 3. Workflow: Real-Time Field Personnel Tracking
 
 1. **Activation:** Field staff member signs in and turns on location sharing. Nothing is accepted while it is off.
-2. **Geolocation Subscription:** Next.js application subscribes to `navigator.geolocation.watchPosition`.
-3. **Emit Telemetry:** Browser continuously emits Socket.io event:
+2. **Geolocation Subscription:** `LocationSharingProvider` watches `navigator.geolocation` in one place for the whole app, so changing page does not interrupt it.
+3. **Emit Telemetry:** The browser sends each new position, and repeats the last one every minute when the person stands still:
    ```json
    "location:update": { "lat": 28.6139, "lng": 77.2090, "accuracy": 5 }
    ```
 4. **Relay & Storage:**
    - Server relays coordinates to `managers_of:<userId>` and `all_locations`, at most once every 2 seconds per person.
    - Server writes a historical record to `LocationHistory` table, at most once every 15 seconds per person.
-5. **Visualization:** Direct managers and admins see the marker move on the dashboard (`/`) without page reloads. The `/map` page does not show staff yet (`ISSUE-21`).
+5. **Visualization:** Direct managers, supervisors, admins and the `MANAGER` designation see the marker move on the dashboard (`/`) and on `/map` without reloading. After 5 minutes without a position it is shown as stale.
+6. **End:** Switching sharing off or signing out removes the marker. Closing the app only stops the updates.
 
 ---
 
 ## 4. Workflow: WebRTC Encrypted Voice/Video Calling
 
-This is what happens today. Calls ring and can be answered and ended, but **no sound or picture gets through yet** (`ISSUE-20`).
-
-1. **Initiate:** User clicks "Call" or "Video Call" on a person, for example in `/team` or `/calls`. The browser asks for the microphone (and camera).
-2. **Ring Recipient:** The caller's browser sends an SDP offer through `call:signal`. The server checks that the two may call each other (`BR-COMMS-02`), adds the caller's name and relays it to `user:<recipientId>`.
+1. **Initiate:** User clicks "Call" or "Video Call" on a person, for example in `/team` or `/calls`. The browser asks for the microphone (and camera); without a camera the call continues with sound only.
+2. **Ring Recipient:** The caller's browser sends an SDP offer through `call:signal`. The server checks that the two may call each other (`BR-COMMS-02`), adds the caller's name and relays it to `user:<recipientId>`. If the recipient is offline or already in a call, the caller is told at once.
 3. **Acceptance:** Recipient clicks "Accept". Their browser sends its SDP answer through `call:signal`, then `call:accept`.
-4. **Connection:** Both browsers should now exchange ICE candidates and connect directly. They drop their own candidates instead, so the connection is never made.
-5. **Termination:** Declining or ending the call sends `call:reject`. Both browsers release the microphone and camera.
+4. **Connection:** Both browsers exchange ICE candidates and connect directly, or through a TURN relay if one is configured (`ISSUE-04`).
+5. **Termination:** Declining or ending the call, closing the page, or 45 seconds without an answer sends `call:reject` with the reason. Both browsers release the microphone and camera.
 
 The API can also record calls (`POST /calls/initiate`, `PATCH /calls/:id/status`, `GET /calls`). The web app does not use these endpoints yet, so there is no call history.

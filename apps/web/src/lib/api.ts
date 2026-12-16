@@ -1,14 +1,36 @@
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+
+/** Fired in every tab when a new access token was stored, by whichever tab. */
 export const AUTH_REFRESHED_EVENT = 'auth:token-refreshed';
 
-let refreshInFlight: Promise<string | null> | null = null;
+/** A hanging request must not block renewal: the lock below is shared by all tabs. */
+const REFRESH_TIMEOUT_MS = 20_000;
+/** Renew this long before the access token expires (sooner for very short-lived tokens). */
+const RENEW_LEAD_SECONDS = 5 * 60;
+
+/**
+ * - `renewed`: a new access token is stored.
+ * - `rejected`: the session is over, the user has to sign in again.
+ * - `unavailable`: no answer (offline, API restarting). The session may well be
+ *   fine, so it must be kept.
+ */
+export type RenewResult = 'renewed' | 'rejected' | 'unavailable';
+
+let refreshInFlight: Promise<RenewResult> | null = null;
 
 export function clearStoredSession() {
   if (typeof window === 'undefined') return;
   localStorage.removeItem('token');
   localStorage.removeItem('refresh_token');
-  localStorage.removeItem('token_expires_at');
+  localStorage.removeItem('token_renew_at');
+  localStorage.removeItem('token_expires_at'); // written by version 1.4.1
   localStorage.removeItem('user');
+}
+
+/** Signs out in this browser and shows the sign-in form. */
+export function endSession() {
+  clearStoredSession();
+  window.location.reload();
 }
 
 export function storeSession(data: {
@@ -18,77 +40,85 @@ export function storeSession(data: {
   user?: unknown;
 }) {
   if (typeof window === 'undefined') return;
-  localStorage.setItem('token', data.access_token);
   if (data.refresh_token) {
     localStorage.setItem('refresh_token', data.refresh_token);
   }
   if (typeof data.expires_in === 'number' && Number.isFinite(data.expires_in)) {
-    localStorage.setItem('token_expires_at', String(Date.now() + data.expires_in * 1000));
+    const renewInSeconds = Math.max(data.expires_in - RENEW_LEAD_SECONDS, data.expires_in * 0.8);
+    localStorage.setItem('token_renew_at', String(Date.now() + renewInSeconds * 1000));
   }
   if (data.user !== undefined) {
     localStorage.setItem('user', JSON.stringify(data.user));
   }
+  // Last: other tabs react to this key, and then find everything else in place.
+  localStorage.setItem('token', data.access_token);
+}
+
+/** Supabase replaces the refresh token on every use, so only one tab may use it at a time. */
+async function withRefreshLock(run: () => Promise<RenewResult>): Promise<RenewResult> {
+  // Web Locks exist only on https and localhost.
+  return navigator.locks ? await navigator.locks.request('auth-refresh', run) : run();
+}
+
+async function renewSession(failedToken: string | null): Promise<RenewResult> {
+  const refreshToken = localStorage.getItem('refresh_token');
+  const currentToken = localStorage.getItem('token');
+  if (!refreshToken || !currentToken) return 'rejected';
+  // While we waited for the lock, another tab has renewed the session.
+  if (failedToken && currentToken !== failedToken) return 'renewed';
+
+  try {
+    const res = await fetch(`${API_URL}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+    });
+    if (res.status === 400 || res.status === 401 || res.status === 403) return 'rejected';
+    if (!res.ok) return 'unavailable';
+
+    const data = await res.json();
+    if (!data?.access_token) return 'unavailable';
+
+    // Signed out, or signed in as somebody else, while the request was running.
+    if (localStorage.getItem('refresh_token') !== refreshToken) {
+      return localStorage.getItem('token') ? 'renewed' : 'rejected';
+    }
+    storeSession(data);
+    window.dispatchEvent(new CustomEvent(AUTH_REFRESHED_EVENT));
+    return 'renewed';
+  } catch {
+    return 'unavailable';
+  }
 }
 
 /**
- * Renews the access token using the stored refresh token. Deduplicated across
- * concurrent callers so rotating refresh tokens cannot race each other.
+ * Renews the access token. Pass the token that was refused (or is about to
+ * expire): if another tab has replaced it already, no request is made.
  */
-export async function refreshSessionToken(): Promise<string | null> {
-  if (typeof window === 'undefined') return null;
-  if (refreshInFlight) return refreshInFlight;
-
-  refreshInFlight = (async () => {
-    const refreshToken = localStorage.getItem('refresh_token');
-    if (!refreshToken) return null;
-
-    try {
-      const res = await fetch(`${API_URL}/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-      });
-
-      if (res.status === 401) {
-        clearStoredSession();
-        return null;
-      }
-      if (!res.ok) {
-        return null;
-      }
-
-      const data = await res.json();
-      if (!data?.access_token) return null;
-
-      storeSession(data);
-      window.dispatchEvent(new CustomEvent(AUTH_REFRESHED_EVENT, { detail: { token: data.access_token } }));
-      return data.access_token as string;
-    } catch {
-      return null;
-    } finally {
-      refreshInFlight = null;
-    }
-  })();
-
+export function refreshSession(failedToken: string | null): Promise<RenewResult> {
+  if (typeof window === 'undefined') return Promise.resolve('unavailable');
+  refreshInFlight ??= withRefreshLock(() => renewSession(failedToken)).finally(() => {
+    refreshInFlight = null;
+  });
   return refreshInFlight;
 }
 
 async function fetchWithAuthRetry(url: string, buildOptions: (token: string | null) => RequestInit): Promise<Response> {
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-  let res = await fetch(url, buildOptions(token));
+  const res = await fetch(url, buildOptions(token));
+  if (res.status !== 401 || typeof window === 'undefined') return res;
 
-  if (res.status === 401 && typeof window !== 'undefined') {
-    const newToken = await refreshSessionToken();
-    if (newToken) {
-      res = await fetch(url, buildOptions(newToken));
-    }
-    if (res.status === 401) {
-      clearStoredSession();
-      window.location.reload();
-    }
+  const outcome = await refreshSession(token);
+  if (outcome === 'unavailable') {
+    throw new Error('The server cannot be reached right now. Please try again in a moment.');
   }
-
-  return res;
+  if (outcome === 'renewed') {
+    const retried = await fetch(url, buildOptions(localStorage.getItem('token')));
+    if (retried.status !== 401) return retried;
+  }
+  endSession();
+  throw new Error('Your session has ended. Please sign in again.');
 }
 
 export async function fetchAPI(endpoint: string, options: RequestInit = {}) {

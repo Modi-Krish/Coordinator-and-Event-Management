@@ -39,8 +39,12 @@ export function parseSharingPayload(data: unknown): { enabled: boolean } | null 
   return isRecord(data) && typeof data.enabled === 'boolean' ? { enabled: data.enabled } : null;
 }
 
+/** Why a call ended; shown to the other person. Anything else is dropped. */
+export const CALL_END_REASONS = new Set(['busy', 'declined', 'ended', 'no-answer', 'failed']);
+
 export interface CallSignalPayload {
   targetUserId: string;
+  callId?: string;
   signal: Record<string, unknown> & { type: string };
   isVideo?: boolean;
 }
@@ -52,12 +56,29 @@ export function parseCallSignalPayload(data: unknown): CallSignalPayload | null 
   if (JSON.stringify(signal).length > MAX_SIGNAL_BYTES) return null;
   return {
     targetUserId: data.targetUserId,
+    callId: isUuid(data.callId) ? data.callId : undefined,
     signal: signal as CallSignalPayload['signal'],
     isVideo: typeof data.isVideo === 'boolean' ? data.isVideo : undefined,
   };
 }
 
-/** `call:accept` / `call:reject` carry only the id of the other party. */
-export function parseCallPeerPayload(data: unknown): { callerId: string } | null {
-  return isRecord(data) && isUuid(data.callerId) ? { callerId: data.callerId } : null;
+export interface CallPeerPayload {
+  callerId: string;
+  callId?: string;
+  reason?: string;
+}
+
+/**
+ * `call:accept` / `call:reject` carry the id of the other party, the id of the
+ * call they belong to (so a late message cannot end a newer call) and, for a
+ * rejection, the reason.
+ */
+export function parseCallPeerPayload(data: unknown): CallPeerPayload | null {
+  if (!isRecord(data) || !isUuid(data.callerId)) return null;
+  return {
+    callerId: data.callerId,
+    callId: isUuid(data.callId) ? data.callId : undefined,
+    reason:
+      typeof data.reason === 'string' && CALL_END_REASONS.has(data.reason) ? data.reason : undefined,
+  };
 }

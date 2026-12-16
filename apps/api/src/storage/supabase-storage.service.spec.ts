@@ -44,6 +44,44 @@ describe('SupabaseStorageService & RoutingStorageService', () => {
     expect(signed).toBe('https://signed.example/file');
   });
 
+  describe('at start-up', () => {
+    const boot = (ensurePrivateBucket: () => Promise<void>) => {
+      const supabase = { ensurePrivateBucket: vi.fn(ensurePrivateBucket) };
+      const storage = new SupabaseStorageService(supabase as any);
+      const logger = { log: vi.fn(), error: vi.fn() };
+      Object.assign(storage, { logger });
+      return { supabase, storage, logger };
+    };
+    const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('prepares the bucket and says so, when attachments go to Supabase', async () => {
+      process.env.STORAGE_DRIVER = 'supabase';
+      process.env.SUPABASE_STORAGE_BUCKET = 'evidence';
+      const { supabase, storage, logger } = boot(async () => {});
+      storage.onApplicationBootstrap();
+      await settled();
+      expect(supabase.ensurePrivateBucket).toHaveBeenCalledExactlyOnceWith('evidence');
+      expect(logger.log).toHaveBeenCalledWith(expect.stringContaining('"evidence"'));
+    });
+
+    it('reports a problem without stopping the API', async () => {
+      process.env.STORAGE_DRIVER = 'supabase';
+      const { storage, logger } = boot(async () => {
+        throw new Error('down');
+      });
+      expect(() => storage.onApplicationBootstrap()).not.toThrow();
+      await settled();
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('uploads will fail'));
+    });
+
+    it('does nothing when attachments are stored on disk', () => {
+      process.env.STORAGE_DRIVER = 'local';
+      const { supabase, storage } = boot(async () => {});
+      storage.onApplicationBootstrap();
+      expect(supabase.ensurePrivateBucket).not.toHaveBeenCalled();
+    });
+  });
+
   it('routes to supabase on Render without UPLOAD_DIR and local otherwise', async () => {
     const local = { uploadFile: vi.fn().mockResolvedValue('local'), deleteFile: vi.fn() } as unknown as LocalStorageService;
     const cloud = {

@@ -17,9 +17,9 @@ import {
 } from "lucide-react";
 import { 
   useCurrentUser, 
-  isSupervisorOrAdmin, 
-  canVerifyIssues 
+  isSupervisorOrAdmin,
 } from "@/lib/useCurrentUser";
+import { formatStatusLabel, getAllowedStatusOptions } from "@/lib/issueWorkflow";
 import { IssueDetailModal } from "@/components/IssueDetailModal";
 
 export default function IssuesPage() {
@@ -59,6 +59,12 @@ export default function IssuesPage() {
     };
   }, [socket, isConnected]);
 
+  useEffect(() => {
+    if (isConnected) {
+      loadIssues();
+    }
+  }, [isConnected]);
+
   async function loadIssues() {
     try {
       setIsLoading(true);
@@ -73,7 +79,8 @@ export default function IssuesPage() {
     }
   }
 
-  async function updateStatus(id: string, newStatus: string) {
+  async function updateStatus(id: string, currentStatus: string, newStatus: string) {
+    if (!newStatus || newStatus === currentStatus) return;
     try {
       await fetchAPI(`/issues/${id}/status`, {
         method: 'PATCH',
@@ -139,7 +146,6 @@ export default function IssuesPage() {
   };
 
   const isSupervisor = isSupervisorOrAdmin(currentUser);
-  const canVerify = canVerifyIssues(currentUser);
 
   return (
     <div className="max-w-7xl mx-auto pb-12 min-w-0">
@@ -202,7 +208,9 @@ export default function IssuesPage() {
         <>
           {/* ─── Mobile Card View (< 768px) ─── */}
           <div className="block md:hidden space-y-3.5">
-            {filteredIssues.map((issue) => (
+            {filteredIssues.map((issue) => {
+              const statusOptions = getAllowedStatusOptions(issue, currentUser);
+              return (
               <div 
                 key={issue.id} 
                 onClick={() => setSelectedIssueId(issue.id)}
@@ -271,23 +279,19 @@ export default function IssuesPage() {
                   </button>
 
                   <select 
-                    className="flex-1 bg-[#030304] border border-[#1E293B] rounded-lg px-3 py-2.5 text-xs font-mono uppercase tracking-wider text-white outline-none focus:border-[#F7931A] min-h-[44px]"
+                    className="flex-1 bg-[#030304] border border-[#1E293B] rounded-lg px-3 py-2.5 text-xs font-mono uppercase tracking-wider text-white outline-none focus:border-[#F7931A] min-h-[44px] disabled:opacity-50"
                     value={issue.status}
-                    onChange={(e) => updateStatus(issue.id, e.target.value)}
+                    disabled={statusOptions.length === 0}
+                    onChange={(e) => updateStatus(issue.id, issue.status, e.target.value)}
                   >
-                    <option value="ASSIGNED" className="bg-[#030304]" disabled>Assigned</option>
-                    <option value="ACCEPTED" className="bg-[#030304]">Accept</option>
-                    <option value="IN_PROGRESS" className="bg-[#030304]">In Progress</option>
-                    <option value="RESOLVED" className="bg-[#030304]">Resolve</option>
-                    
-                    {canVerify && (
-                      <>
-                        <option value="VERIFIED" className="bg-[#030304] text-[#FFD600]">Verify ✓</option>
-                        <option value="CLOSED" className="bg-[#030304] text-[#94A3B8]">Close</option>
-                        <option value="ESCALATED" className="bg-[#030304] text-red-500">Escalate</option>
-                        <option value="REJECTED" className="bg-[#030304] text-[#EA580C]">Reject</option>
-                      </>
-                    )}
+                    <option value={issue.status} className="bg-[#030304]" disabled>
+                      {formatStatusLabel(issue.status)}
+                    </option>
+                    {statusOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value} className="bg-[#030304]">
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
 
                   {(isSupervisor || issue.reportedById === currentUser?.id) && (
@@ -302,7 +306,8 @@ export default function IssuesPage() {
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* ─── Desktop Table View (>= 768px) ─── */}
@@ -319,7 +324,9 @@ export default function IssuesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {filteredIssues.map((issue) => (
+                  {filteredIssues.map((issue) => {
+                    const statusOptions = getAllowedStatusOptions(issue, currentUser);
+                    return (
                     <tr 
                       key={issue.id} 
                       onClick={() => setSelectedIssueId(issue.id)}
@@ -393,23 +400,19 @@ export default function IssuesPage() {
                           <Eye size={16} />
                         </button>
                         <select 
-                          className="bg-[#030304] border border-[#1E293B] rounded-lg px-3 py-2 text-[11px] font-mono uppercase tracking-wider text-white outline-none focus:border-[#F7931A] focus:shadow-[0_0_15px_-5px_rgba(247,147,26,0.3)] cursor-pointer transition-all"
+                          className="bg-[#030304] border border-[#1E293B] rounded-lg px-3 py-2 text-[11px] font-mono uppercase tracking-wider text-white outline-none focus:border-[#F7931A] focus:shadow-[0_0_15px_-5px_rgba(247,147,26,0.3)] cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                           value={issue.status}
-                          onChange={(e) => updateStatus(issue.id, e.target.value)}
+                          disabled={statusOptions.length === 0}
+                          onChange={(e) => updateStatus(issue.id, issue.status, e.target.value)}
                         >
-                          <option value="ASSIGNED" className="bg-[#030304]" disabled>Assigned</option>
-                          <option value="ACCEPTED" className="bg-[#030304]">Accept</option>
-                          <option value="IN_PROGRESS" className="bg-[#030304]">In Progress</option>
-                          <option value="RESOLVED" className="bg-[#030304]">Resolve</option>
-                          
-                          {canVerify && (
-                            <>
-                              <option value="VERIFIED" className="bg-[#030304] text-[#FFD600]">Verify</option>
-                              <option value="CLOSED" className="bg-[#030304] text-[#94A3B8]">Close</option>
-                              <option value="ESCALATED" className="bg-[#030304] text-red-500">Escalate</option>
-                              <option value="REJECTED" className="bg-[#030304] text-[#EA580C]">Reject</option>
-                            </>
-                          )}
+                          <option value={issue.status} className="bg-[#030304]" disabled>
+                            {formatStatusLabel(issue.status)}
+                          </option>
+                          {statusOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value} className="bg-[#030304]">
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                         {(isSupervisor || issue.reportedById === currentUser?.id) && (
                           <button 
@@ -422,7 +425,8 @@ export default function IssuesPage() {
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

@@ -19,10 +19,10 @@ import {
 import {
   useCurrentUser,
   canAssignTasks,
-  canVerifyIssues,
   isSupervisorOrAdmin,
   hasDesignation,
 } from "@/lib/useCurrentUser";
+import { getAllowedStatusOptions } from "@/lib/issueWorkflow";
 import { IssueDetailModal } from "@/components/IssueDetailModal";
 
 export default function TasksPage() {
@@ -67,6 +67,12 @@ export default function TasksPage() {
     };
   }, [socket, isConnected]);
 
+  useEffect(() => {
+    if (isConnected) {
+      loadIssues();
+    }
+  }, [isConnected]);
+
   async function loadIssues() {
     try {
       const data = await fetchAPI("/issues?type=TASK");
@@ -78,7 +84,8 @@ export default function TasksPage() {
     }
   }
 
-  async function updateStatus(id: string, newStatus: string) {
+  async function updateStatus(id: string, currentStatus: string, newStatus: string) {
+    if (!newStatus || newStatus === currentStatus) return;
     try {
       await fetchAPI(`/issues/${id}/status`, {
         method: "PATCH",
@@ -164,32 +171,7 @@ export default function TasksPage() {
     }
   };
 
-  // Status options based on user's designation
-  const getStatusOptions = (issue: any) => {
-    const isAssignee = issue.assignedToId === currentUser?.id;
-    const isAuthorized = isSupervisorOrAdmin(currentUser) || isAssignee;
-
-    const options: { value: string; label: string }[] = [];
-
-    if (isAuthorized) {
-      options.push(
-        { value: "ACCEPTED", label: "Accept" },
-        { value: "IN_PROGRESS", label: "In Progress" },
-        { value: "RESOLVED", label: "Mark Resolved" }
-      );
-    }
-
-    if (canVerifyIssues(currentUser)) {
-      options.push(
-        { value: "VERIFIED", label: "Verify ✓" },
-        { value: "CLOSED", label: "Close" },
-        { value: "ESCALATED", label: "Escalate" },
-        { value: "REJECTED", label: "Reject" }
-      );
-    }
-
-    return options;
-  };
+  const getStatusOptions = (issue: any) => getAllowedStatusOptions(issue, currentUser);
 
   const userCanAssign = canAssignTasks(currentUser);
   const userCanDelete = isSupervisorOrAdmin(currentUser) || hasDesignation(currentUser, "MANAGER");
@@ -352,7 +334,7 @@ export default function TasksPage() {
                       <select
                         className="flex-1 bg-[#030304] border border-[#1E293B] rounded-lg px-3 py-2.5 text-xs font-mono uppercase tracking-wider text-white outline-none focus:border-[#F7931A] min-h-[44px]"
                         value={issue.status}
-                        onChange={(e) => updateStatus(issue.id, e.target.value)}
+                        onChange={(e) => updateStatus(issue.id, issue.status, e.target.value)}
                       >
                         <option value={issue.status} disabled className="bg-[#030304]">
                           — Status: {issue.status} —
@@ -505,7 +487,7 @@ export default function TasksPage() {
                             <select
                               className="bg-[#030304] border border-[#1E293B] rounded-lg px-3 py-2 text-[11px] font-mono uppercase tracking-wider text-white outline-none focus:border-[#F7931A] cursor-pointer transition-all"
                               value={issue.status}
-                              onChange={(e) => updateStatus(issue.id, e.target.value)}
+                              onChange={(e) => updateStatus(issue.id, issue.status, e.target.value)}
                             >
                               <option value={issue.status} disabled className="bg-[#030304]">
                                 — Update Status —

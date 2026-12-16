@@ -27,7 +27,7 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
 ## 3. Major Implemented Features
 
 ### 3.1 Live Geospatial Incident & Staff Tracking
-- The dashboard shows issue pins, and staff who are sharing their position, on a MapLibre GL map. The separate `/map` page does not draw a real map yet and starts without staff (`ISSUE-21`).
+- The dashboard and the `/map` page show issue pins, and staff who are sharing their position, on a MapLibre GL map.
 - Coordinates are emitted over WebSockets and rendered in real-time.
 - Local MapLibre web worker prevents CORS errors when running locally or on edge CDNs.
 
@@ -48,10 +48,10 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
 ### 3.5 WebRTC Voice & Video Communications
 - Peer-to-peer browser-based calling powered by Google STUN servers.
 - Socket.io acts as the signaling channel for SDP offers, answers, and ICE candidate exchanges.
-- **Current state:** calls ring and can be accepted, declined and hung up, but carry no sound or picture yet (`ISSUE-20`).
+- **Current state:** working; calls between two strict networks need a TURN relay (`ISSUE-04`).
 
 ### 3.6 Media Attachment Pipeline
-- Photos and videos are checked by content, stored on local disk via `LocalStorageService`, and served only through signed links that expire (`BR-ISSUE-09`).
+- Photos and videos are checked by content, stored on local disk or, on Render, in a private Supabase bucket, and served only through signed links that expire (`BR-ISSUE-09`).
 
 ---
 
@@ -66,8 +66,8 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
   - Automated escalation of issues still open after 2 hours and of overdue tasks.
 - **Out of Scope (Current Implementation):**
   - External SMS or third-party email gateways (all notifications are in-app WebSockets).
-  - AWS S3 or Cloudflare R2 file storage (uploads use the local filesystem).
-  - External TURN relay servers (calls rely on STUN; symmetrical NAT traversal may fail in restricted enterprise networks).
+  - AWS S3 or Cloudflare R2 file storage (uploads use the local filesystem or Supabase Storage).
+  - A TURN relay for calls: the settings exist, but no provider is configured (`ISSUE-04`).
 
 ---
 
@@ -84,13 +84,13 @@ The **Real-Time Coordinator and Issue Management System** solves these challenge
 
 | Feature Module | Implementation Status | Evidence / Verification |
 | :--- | :--- | :--- |
-| **Authentication (Supabase)** | Working; no token refresh (`ISSUE-08`), sign-up page or password reset (`ISSUE-10`) | `apps/api/src/auth/auth.service.ts` |
+| **Authentication (Supabase)** | Working; no sign-up page or password reset (`ISSUE-10`) | `apps/api/src/auth/auth.service.ts` |
 | **Issue Creation & Auto Round-Robin** | Fully Implemented | `apps/api/src/issues/issues.service.ts:reportIssue` |
 | **Status Rules & Verification Gate** | Fully Implemented | `apps/api/src/issues/issue-workflow.ts` |
 | **Object-Level Access** | Fully Implemented | `apps/api/src/auth/authorization.service.ts:getIssueVisibilityFilter` |
-| **Live Map & Staff Tracking** | Partial: the API side works, the `/map` page does not (`ISSUE-21`, `ISSUE-22`) | `apps/web/src/app/map/page.tsx` & `realtime.gateway.ts` |
-| **WebRTC Audio/Video Comms** | Partial: calls ring but carry no sound or picture (`ISSUE-20`) | `apps/web/src/components/CallProvider.tsx` |
+| **Live Map & Staff Tracking** | Working while the app is open | `apps/web/src/app/map/page.tsx` & `realtime.gateway.ts` |
+| **WebRTC Audio/Video Comms** | Working; no TURN relay (`ISSUE-04`), no call history | `apps/web/src/components/CallProvider.tsx` |
 | **30-Min SLA Escalation Cron** | Fully Implemented | `apps/api/src/escalation/escalation.service.ts` |
 | **Audit Logging** | Working for issue and account changes; no screen to read it (`PLAN-02`) | `apps/api/prisma/schema.prisma:AuditLog` |
-| **S3 Cloud Storage** | Architecture Interface Defined | `apps/api/src/storage/storage.interface.ts` (uses LocalStorage) |
+| **File Storage** | Local disk and Supabase Storage; S3/R2 not implemented (`PLAN-01`) | `apps/api/src/storage/routing-storage.service.ts` |
 | **Automated Tests** | API unit, HTTP and socket tests with fakes; no database or browser tests in the repository (`ISSUE-13`) | `apps/api/src/**/*.spec.ts` |

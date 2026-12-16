@@ -74,6 +74,7 @@ This document records the architectural and design decisions established in this
 - **Context:** The platform needs file attachment storage for issue photos. Local disk storage is easiest for development and free-tier single-node deployments, but cloud storage is required for horizontal scaling.
 - **Decision:** Define an abstract interface `IStorageService` and inject it using a DI token `STORAGE_SERVICE`. Provide `LocalStorageService` saving to `/uploads` as the default implementation.
 - **Amended 2026-12-15:** files are no longer served from a public folder; see ADR-008. The folder can be set with `UPLOAD_DIR`.
+- **Amended 2026-12-16:** there is a second implementation, `SupabaseStorageService` (private bucket), used by default on Render because the free plan empties its disk on every restart. `RoutingStorageService` picks the one that applies.
 - **Alternatives Considered:** Tightly binding Multer disk storage in controller routes.
 - **Consequences:** Allows hot-swapping to an S3 or Google Cloud Storage provider without altering any service logic in `IssuesService`.
 - **Affected Modules:** `StorageModule`, `IssuesModule`.

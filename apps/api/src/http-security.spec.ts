@@ -58,7 +58,7 @@ describe('HTTP layer: authentication, authorization, validation, CORS, rate limi
   };
   const users = { createUser: vi.fn(), updateRolesAndDesignations: vi.fn(), getMyTeam: vi.fn(), setLocationSharing: vi.fn() };
   const notifications = { getUserNotifications: vi.fn(), markAsRead: vi.fn() };
-  const calls = { initiateCall: vi.fn(), updateCallStatus: vi.fn(), getCallHistory: vi.fn() };
+  const calls = { initiateCall: vi.fn(), updateCallStatus: vi.fn(), getCallHistory: vi.fn(), getContacts: vi.fn() };
   const auth = { login: vi.fn(), register: vi.fn() };
   const prisma = {
     user: { findUnique: vi.fn(async ({ where }: any) => PROFILES[where.id] ?? null) },
@@ -118,6 +118,7 @@ describe('HTTP layer: authentication, authorization, validation, CORS, rate limi
       ['GET', '/users/locations'],
       ['GET', '/notifications'],
       ['GET', '/calls'],
+      ['GET', '/calls/contacts'],
     ])('%s %s without a token → 401', async (method, url) => {
       const res = await request(server())[method.toLowerCase() as 'get'](url);
       expect(res.status).toBe(401);

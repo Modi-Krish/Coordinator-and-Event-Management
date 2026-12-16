@@ -30,7 +30,7 @@ This document maps engineering responsibilities directly to the implementing sou
 | **SLA Escalation Engine** | [`src/escalation/escalation.service.ts`](../../apps/api/src/escalation/escalation.service.ts) | 30-min cron job for issues open over 2 hours and tasks past their deadline |
 | **User Hierarchy & Team Logic** | [`src/users/users.service.ts`](../../apps/api/src/users/users.service.ts) | Team and hierarchy queries, account creation, roles, stored locations |
 | **User HTTP Endpoints** | [`src/users/users.controller.ts`](../../apps/api/src/users/users.controller.ts) | `GET /users/team`, `/hierarchy`, `/locations`, `/:id/location`; `POST /users`; `PATCH /users/me/location-sharing`, `/:id/roles` |
-| **Call State Tracking** | [`src/calls/calls.service.ts`](../../apps/api/src/calls/calls.service.ts) | Initiating calls, updating status, call logs (the web app does not use these endpoints yet) |
+| **Call State Tracking** | [`src/calls/calls.service.ts`](../../apps/api/src/calls/calls.service.ts) | Call contacts (used by `/calls`); initiating calls, updating status, call logs (not used by the web app yet) |
 | **Notifications Service** | [`src/notifications/notifications.service.ts`](../../apps/api/src/notifications/notifications.service.ts) | Notification persistence & WebSocket emission |
 | **File Storage Service** | [`src/storage/routing-storage.service.ts`](../../apps/api/src/storage/routing-storage.service.ts), [`local-storage.service.ts`](../../apps/api/src/storage/local-storage.service.ts), [`supabase-storage.service.ts`](../../apps/api/src/storage/supabase-storage.service.ts) | Routes uploads/deletes/signed reads between local disk (`UPLOAD_DIR`) and private Supabase Storage (`SUPABASE_STORAGE_BUCKET`, auto-enabled on Render) |
 | **Upload Checks** | [`src/storage/upload-validation.ts`](../../apps/api/src/storage/upload-validation.ts) | Size limit; recognises allowed files by their content |
@@ -51,7 +51,7 @@ This document maps engineering responsibilities directly to the implementing sou
 | **Team Directory & Hierarchy** | [`src/app/team/page.tsx`](../../apps/web/src/app/team/page.tsx) | Staff directory, role/search filtering, call buttons, user creation modal (`ADMIN`/`SUPERVISOR`) with one-time password display |
 | **WebRTC Communications Panel**| [`src/app/calls/page.tsx`](../../apps/web/src/app/calls/page.tsx) | Contact search, call dialer (no call history yet) |
 | **Glassmorphism Landing Page** | [`src/app/landing/page.tsx`](../../apps/web/src/app/landing/page.tsx) | Showcase landing page with glassmorphism components |
-| **Global Layout & Providers** | [`src/app/layout.tsx`](../../apps/web/src/app/layout.tsx) | AuthProvider, SocketProvider, CallProvider, Sidebar |
+| **Global Layout & Providers** | [`src/app/layout.tsx`](../../apps/web/src/app/layout.tsx) | AuthProvider, SocketProvider, LocationSharingProvider, CallProvider, Sidebar |
 
 ---
 
@@ -59,10 +59,11 @@ This document maps engineering responsibilities directly to the implementing sou
 
 | Provider Component | Implementation File | Responsibility |
 | :--- | :--- | :--- |
-| **`AuthProvider`** | [`AuthProvider.tsx`](../../apps/web/src/components/AuthProvider.tsx) | Sign-in form, token storage |
+| **`AuthProvider`** | [`AuthProvider.tsx`](../../apps/web/src/components/AuthProvider.tsx) | Sign-in form, renewal of the session before it expires, following other tabs |
 | **`SocketProvider`** | [`SocketProvider.tsx`](../../apps/web/src/components/SocketProvider.tsx) | Socket.io connection lifecycle, reconnection handling |
-| **`CallProvider`** | [`CallProvider.tsx`](../../apps/web/src/components/CallProvider.tsx) | WebRTC RTCPeerConnection, STUN servers, media streams, call window |
-| **`LocationSharingControl`** | [`LocationSharingControl.tsx`](../../apps/web/src/components/LocationSharingControl.tsx) | Starts and stops sending the user's own position |
+| **`CallProvider`** | [`CallProvider.tsx`](../../apps/web/src/components/CallProvider.tsx) | One call from ringing to hang-up: peer connection, media streams, call window |
+| **`LocationSharingProvider`** | [`LocationSharingProvider.tsx`](../../apps/web/src/components/LocationSharingProvider.tsx) | The only place that reads GPS and sends the user's own position |
+| **`LocationSharingControl`** | [`LocationSharingControl.tsx`](../../apps/web/src/components/LocationSharingControl.tsx) | Button and status text for the provider; holds no state of its own |
 | **`Sidebar`** | [`Sidebar.tsx`](../../apps/web/src/components/Sidebar.tsx) | Navigation links, user profile pill, notification drawer |
 | **`IssueDetailModal`** | [`IssueDetailModal.tsx`](../../apps/web/src/components/IssueDetailModal.tsx) | Interactive ticket detail modal with status lifecycle stepper, image evidence gallery, high-res lightbox, and proof upload |
 
@@ -72,7 +73,11 @@ This document maps engineering responsibilities directly to the implementing sou
 
 | Utility | File | Responsibility |
 | :--- | :--- | :--- |
-| **`fetchAPI`** | [`src/lib/api.ts`](../../apps/web/src/lib/api.ts) | Fetch wrapper with Bearer token header injection & 401 handling; also `uploadIssueAttachment` and `getAttachmentUrl` |
+| **`fetchAPI`** | [`src/lib/api.ts`](../../apps/web/src/lib/api.ts) | Fetch wrapper with Bearer token header injection; session renewal shared between tabs; also `uploadIssueAttachment` and `getAttachmentUrl` |
+| **`useStaffLocations`** | [`src/lib/useStaffLocations.ts`](../../apps/web/src/lib/useStaffLocations.ts) | Staff positions for the dashboard and `/map`: first load, live updates, stale after 5 minutes |
+| **WebRTC helpers** | [`src/lib/webrtc.ts`](../../apps/web/src/lib/webrtc.ts) | STUN/TURN settings, opening microphone and camera, readable media errors, ringtone |
+| **Map worker copy** | [`scripts/copy-map-worker.mjs`](../../apps/web/scripts/copy-map-worker.mjs) | Copies the MapLibre worker into `public/` before `dev` and `build` |
 | **`upsertIssue`** | [`src/lib/issueList.ts`](../../apps/web/src/lib/issueList.ts) | Adds or replaces an issue in a list when a live event arrives |
+| **`getAllowedStatusOptions`** | [`src/lib/issueWorkflow.ts`](../../apps/web/src/lib/issueWorkflow.ts) | Computes legal next status transitions (`BR-ISSUE-02` / `BR-ISSUE-04`) for Issues, Tasks, and `IssueDetailModal` |
 | **`useCurrentUser`** | [`src/lib/useCurrentUser.ts`](../../apps/web/src/lib/useCurrentUser.ts) | The signed-in user and role checks, for display only; the API enforces the rules |
 | **`cn` / classNames** | [`src/lib/utils.ts`](../../apps/web/src/lib/utils.ts) | Tailwind class merging (`clsx` + `tailwind-merge`) |

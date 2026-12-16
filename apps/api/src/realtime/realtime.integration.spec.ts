@@ -275,8 +275,8 @@ describe('Realtime gateway over a real Socket.IO connection', () => {
   });
 
   // ───────────────────────────────────────────────────────────────────────
-  describe('location sharing is visible only to managers and admins', () => {
-    it('a coordinator\'s position reaches their manager and an admin — not peers, citizens or supervisors', async () => {
+  describe('location sharing is visible only to managers, supervisors and admins', () => {
+    it('a coordinator\'s position reaches their manager, supervisors and admins — not peers or citizens', async () => {
       const [coordinator, intern, admin, peer, citizen, supervisor] = await Promise.all([
         as(ID.coordinator),
         as(ID.intern),
@@ -287,8 +287,8 @@ describe('Realtime gateway over a real Socket.IO connection', () => {
       ]);
       await settle();
 
-      const wanted = [intern, admin].map((s) => nextEvent<{ userId: string; lat: number; lng: number }>(s, 'location:update'));
-      const unwanted = [peer, citizen, supervisor].map((s) => arrives(s, 'location:update'));
+      const wanted = [intern, admin, supervisor].map((s) => nextEvent<{ userId: string; lat: number; lng: number }>(s, 'location:update'));
+      const unwanted = [peer, citizen].map((s) => arrives(s, 'location:update'));
 
       const ack = await coordinator.emitWithAck('location:update', { lat: 12.97, lng: 77.59, accuracy: 10 });
 
@@ -296,7 +296,7 @@ describe('Realtime gateway over a real Socket.IO connection', () => {
       for (const payload of await Promise.all(wanted)) {
         expect(payload).toMatchObject({ userId: ID.coordinator, lat: 12.97, lng: 77.59 });
       }
-      expect(await Promise.all(unwanted)).toEqual([false, false, false]);
+      expect(await Promise.all(unwanted)).toEqual([false, false]);
     });
 
     it('rejects an invalid position without relaying anything', async () => {
@@ -347,6 +347,44 @@ describe('Realtime gateway over a real Socket.IO connection', () => {
         signal: { type: 'offer', sdp: 'v=0' },
       });
       expect(await leaked).toBe(false);
+    });
+
+    it('says so when the person called has no tab open', async () => {
+      const caller = await as(ID.supervisor);
+      await settle();
+      const ack = await caller.emitWithAck('call:signal', {
+        targetUserId: '77777777-7777-4777-8777-777777777777',
+        signal: { type: 'offer', sdp: 'v=0' },
+      });
+      expect(ack).toEqual({ status: 'forbidden' }); // unknown account
+
+      prisma.user.findUnique.mockResolvedValueOnce(profile('78787878-7878-4878-8878-787878787878', 'Away', [Role.STAFF]));
+      const away = await caller.emitWithAck('call:signal', {
+        targetUserId: '78787878-7878-4878-8878-787878787878',
+        signal: { type: 'offer', sdp: 'v=0' },
+      });
+      expect(away).toEqual({ status: 'unavailable' });
+    });
+
+    it('a call answered in one tab stops ringing in the other', async () => {
+      const [caller, tab1, tab2] = await Promise.all([as(ID.supervisor), as(ID.intern), as(ID.intern)]);
+      await settle();
+      const callId = '89898989-8989-4989-8989-898989898989';
+
+      const ringing = [tab1, tab2].map((s) => nextEvent<{ callId: string }>(s, 'call:signal'));
+      await caller.emitWithAck('call:signal', { targetUserId: ID.intern, callId, signal: { type: 'offer', sdp: 'v=0' } });
+      expect((await Promise.all(ringing)).map((r) => r.callId)).toEqual([callId, callId]);
+
+      const accepted = nextEvent(caller, 'call:accepted');
+      const otherTab = nextEvent(tab2, 'call:handled');
+      const sameTab = arrives(tab1, 'call:handled');
+      const callerToo = arrives(caller, 'call:handled');
+      await tab1.emitWithAck('call:accept', { callerId: ID.supervisor, callId });
+
+      expect(await accepted).toEqual({ responderId: ID.intern, callId });
+      expect(await otherTab).toEqual({ peerId: ID.supervisor, callId });
+      expect(await sameTab).toBe(false);
+      expect(await callerToo).toBe(false);
     });
 
     it('ignores a malformed signal', async () => {

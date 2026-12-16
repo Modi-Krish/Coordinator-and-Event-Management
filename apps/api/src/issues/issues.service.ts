@@ -750,7 +750,9 @@ export class IssuesService {
       this.prisma.issue.count({
         where: { ...issueWhere, priority: Priority.CRITICAL, status: { in: openStatuses } },
       }),
-      this.prisma.issue.count({ where: { ...issueWhere, assignedToId: null } }),
+      this.prisma.issue.count({
+        where: { ...issueWhere, assignedToId: null, status: { in: openStatuses } },
+      }),
       this.prisma.issue.count({ where: taskWhere }),
       this.prisma.issue.count({
         where: {
@@ -766,7 +768,7 @@ export class IssuesService {
         where: {
           ...taskWhere,
           deadline: { lt: new Date() },
-          status: { notIn: completedStatuses },
+          status: { in: openStatuses },
         },
       }),
     ]);

@@ -328,6 +328,26 @@ export class AuthorizationService {
     return this.isSubordinate(targetUserId, caller.userId);
   }
 
+  /**
+   * The same policy as a query: everybody this user may call, without the user
+   * and without deactivated accounts. (Schema naming: `managerRelations` are the
+   * rows in which that person is the manager.)
+   */
+  getCallContactsFilter(caller: AuthUser): Prisma.UserWhereInput {
+    const others = { isActive: true, id: { not: caller.userId } };
+    if (this.isSupervisorOrAdmin(caller) || this.hasDesignation(caller, 'MANAGER')) return others;
+
+    const myManagers: Prisma.UserWhereInput = {
+      managerRelations: { some: { subordinateUserId: caller.userId } },
+    };
+    if (!this.hasDesignation(caller, 'FACULTY', 'INTERN', 'CORE')) return { ...others, ...myManagers };
+
+    const myReports: Prisma.UserWhereInput = {
+      subordinateRelations: { some: { managerUserId: caller.userId } },
+    };
+    return { ...others, OR: [myManagers, myReports] };
+  }
+
   /** WebRTC signalling is allowed in both directions of an allowed call. */
   async canSignal(
     caller: AuthUser,

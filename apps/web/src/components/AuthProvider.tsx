@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { API_URL, AUTH_REFRESHED_EVENT, refreshSessionToken, storeSession } from "@/lib/api";
+import { API_URL, AUTH_REFRESHED_EVENT, endSession, refreshSession, storeSession } from "@/lib/api";
 import { UserCircle } from "lucide-react";
 
 /** A message the user can act on, whatever went wrong. */
@@ -13,6 +13,18 @@ function describeLoginFailure(status: number, body: { message?: string | string[
     return Array.isArray(message) ? message.join(", ") : (message ?? "Please check the details you entered.");
   }
   return "Sign-in is temporarily unavailable. Please try again in a moment.";
+}
+
+/** When the API did not answer; the token is still good for a few minutes. */
+const RETRY_RENEWAL_MS = 60_000;
+/** Lower bound, so that an unexpected token lifetime cannot cause a request loop. */
+const MIN_RENEWAL_DELAY_MS = 5_000;
+/** For a stored session of unknown age. */
+const DEFAULT_RENEWAL_DELAY_MS = 45 * 60_000;
+
+function msUntilRenewal(): number {
+  const renewAt = Number(localStorage.getItem('token_renew_at'));
+  return renewAt > 0 ? renewAt - Date.now() : DEFAULT_RENEWAL_DELAY_MS;
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -34,43 +46,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Proactively renew the access token ~5 minutes before it expires so active
-  // tabs stay signed in across the 1-hour Supabase JWT lifetime.
+  // Tabs share the stored session: follow what happens to it in the others.
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key !== 'token' && e.key !== null) return;
+      if (!localStorage.getItem('token')) {
+        window.location.reload(); // signed out elsewhere
+      } else {
+        setIsAuthenticated(true);
+        window.dispatchEvent(new CustomEvent(AUTH_REFRESHED_EVENT));
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
+
+  // Renew the access token shortly before it expires, so that nobody is signed
+  // out after an hour.
   useEffect(() => {
     if (!isAuthenticated) return;
 
+    let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const scheduleRefresh = () => {
+    const schedule = (atLeastMs = MIN_RENEWAL_DELAY_MS) => {
       clearTimeout(timer);
-      const refreshToken = localStorage.getItem('refresh_token');
-      if (!refreshToken) return;
-
-      const rawExp = Number(localStorage.getItem('token_expires_at'));
-      const leadMs = 5 * 60 * 1000;
-      const defaultDelayMs = 45 * 60 * 1000;
-      const delayMs = Number.isFinite(rawExp) && rawExp > 0
-        ? Math.max(10_000, rawExp - Date.now() - leadMs)
-        : defaultDelayMs;
-
-      timer = setTimeout(async () => {
-        const renewed = await refreshSessionToken();
-        if (renewed) {
-          scheduleRefresh();
-        } else if (!localStorage.getItem('token')) {
-          setIsAuthenticated(false);
-        } else {
-          // Retry shortly on transient network/503 failure.
-          timer = setTimeout(scheduleRefresh, 60_000);
-        }
-      }, delayMs);
+      if (stopped || !localStorage.getItem('refresh_token')) return;
+      timer = setTimeout(renew, Math.max(msUntilRenewal(), atLeastMs));
     };
 
-    scheduleRefresh();
-    window.addEventListener(AUTH_REFRESHED_EVENT, scheduleRefresh);
+    const renew = async () => {
+      if (msUntilRenewal() <= 0) {
+        const outcome = await refreshSession(localStorage.getItem('token'));
+        if (stopped) return;
+        if (outcome === 'rejected') {
+          endSession();
+          return;
+        }
+        if (outcome === 'unavailable') {
+          schedule(RETRY_RENEWAL_MS);
+          return;
+        }
+      }
+      schedule();
+    };
+
+    // Timers stand still while a laptop sleeps, so look again when the tab is back.
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible') schedule();
+    };
+    const handleRefreshed = () => schedule();
+
+    schedule();
+    window.addEventListener(AUTH_REFRESHED_EVENT, handleRefreshed);
+    document.addEventListener('visibilitychange', handleVisible);
     return () => {
+      stopped = true;
       clearTimeout(timer);
-      window.removeEventListener(AUTH_REFRESHED_EVENT, scheduleRefresh);
+      window.removeEventListener(AUTH_REFRESHED_EVENT, handleRefreshed);
+      document.removeEventListener('visibilitychange', handleVisible);
     };
   }, [isAuthenticated]);
 

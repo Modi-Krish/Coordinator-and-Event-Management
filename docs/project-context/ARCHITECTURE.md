@@ -61,7 +61,7 @@ graph TB
 | **`UsersModule`** | User profile queries, hierarchical team listing (`getMyTeam`), reporting chain management. | `users.controller.ts`, `users.service.ts` |
 | **`CallsModule`** | Call state persistence (`Call` table), call initiation logging, call history queries. | `calls.controller.ts`, `calls.service.ts` |
 | **`NotificationsModule`**| Creation and persistence of notifications; triggers instant WebSocket push. | `notifications.controller.ts`, `notifications.service.ts` |
-| **`StorageModule`** | File storage behind `IStorageService` (local disk today), content checks on upload, signed and expiring download links. | `storage.interface.ts`, `local-storage.service.ts`, `upload-validation.ts`, `attachment-url.service.ts`, `files.controller.ts` |
+| **`StorageModule`** | File storage behind `IStorageService` (local disk, or a private Supabase bucket on Render), content checks on upload, signed and expiring download links. | `storage.interface.ts`, `local-storage.service.ts`, `upload-validation.ts`, `attachment-url.service.ts`, `files.controller.ts` |
 | **`PrismaModule`** | Global database connection manager wrapping PrismaClient. | `prisma.service.ts` |
 
 `main.ts` validates the environment, then `app.config.ts` applies what every request goes through: security headers (helmet), the CORS allow-list, proxy trust and the global validation pipe. Tests use the same `app.config.ts`, so they exercise the real setup.
@@ -128,7 +128,7 @@ Clients connect to Socket.io at `ws://<API_URL>` and pass the access token in th
 2. **`role:<role>`:** Group broadcast room based on the user's role array (e.g. `role:STAFF`, `role:SUPERVISOR`).
 3. **`designation:<name>`:** The same for designations (e.g. `designation:MANAGER`).
 4. **`managers_of:<subordinateId>`:** Dynamic hierarchical room. When a manager connects, the gateway queries their subordinates and joins the manager into each subordinate's tracking room. Location updates emitted by a subordinate are routed directly to this room.
-5. **`all_locations`:** Dedicated room for administrators (`ADMIN`) to receive all field location telemetry system-wide.
+5. **`all_locations`:** Supervisors, administrators and the `MANAGER` designation receive every shared position here (`BR-COMMS-01`).
 
 Nothing is sent to every connected client. Issue events go to the rooms of the people who may see the issue (`BR-COMMS-03`), after the database transaction has committed.
 
@@ -136,22 +136,22 @@ Nothing is sent to every connected client. Issue events go to the rooms of the p
 
 ## 5. WebRTC Peer-to-Peer Signaling Flow
 
-Voice and video run browser to browser over WebRTC; the server only relays the signalling. **Current state: ringing, accepting, declining and hanging up work, but no sound or picture gets through yet (`ISSUE-20` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md)).**
+Voice and video run browser to browser over WebRTC; the server only relays the signalling. The rules are in `BR-COMMS-02`; the browser side is [`CallProvider.tsx`](../../apps/web/src/components/CallProvider.tsx) and [`webrtc.ts`](../../apps/web/src/lib/webrtc.ts).
 
-1. **Initiate Call:** Caller clicks "Call" on a team member. The web client goes straight to step 2. The API can also log calls (`POST /calls/initiate`, which sends `call:incoming` to the recipient), but the web client does not use that yet.
+1. **Initiate Call:** Caller clicks "Call" on a team member; the web client creates a `callId` that every later message carries. The web client goes straight to step 2. The API can also log calls (`POST /calls/initiate`, which sends `call:incoming` to the recipient), but the web client does not use that yet.
 2. **Signaling Exchange:**
-   - Caller creates an `RTCPeerConnection` with Google STUN servers (`stun:stun.l.google.com:19302`).
+   - Caller creates an `RTCPeerConnection` with Google STUN servers (`stun:stun.l.google.com:19302`) and, if configured, a TURN relay.
    - Client emits `call:signal` with the SDP Offer via Socket.io.
    - Server checks that the two people may call each other (`BR-COMMS-02`) and relays the signal to `user:<targetUserId>`.
    - Callee accepts (`call:accept`), creates an answer SDP, and returns it via `call:signal`.
-3. **ICE Candidate Traversal:** As candidates are discovered, both browsers should send `candidate` packets over Socket.io until a direct connection is established. This is the broken step: both sides currently drop their own candidates.
-4. **Call Termination:** Declining or hanging up sends `call:reject`; both browsers then release the microphone and camera. Duration and final state are stored in the `Call` table only for calls logged through the REST API.
+3. **ICE Candidate Traversal:** Both browsers send their `candidate` packets over Socket.io until a direct connection is established. Candidates that arrive before the description they belong to are kept until it is there.
+4. **Call Termination:** Declining or hanging up sends `call:reject` with a reason; both browsers then release the microphone and camera. Duration and final state are stored in the `Call` table only for calls logged through the REST API.
 
 ---
 
 ## 6. Known Architectural Constraints
 
 1. **Single Node WebSocket Gateway:** Socket.io currently runs in-memory without a Redis adapter (`@socket.io/redis-adapter`). Multiple backend instances would require Redis pub/sub.
-2. **STUN-Only WebRTC:** System uses public Google STUN without a TURN relay. Users behind symmetric NATs or corporate firewalls may experience connection drops.
-3. **Local File Storage:** Uploaded attachments are saved to local disk (`UPLOAD_DIR`). Render's free plan wipes that disk on every deploy and restart, and instances cannot share it, so production needs a persistent disk or an S3/R2 adapter (`ISSUE-05`).
+2. **No TURN Relay Configured:** Calls between two strict networks do not connect until one is (`ISSUE-04`).
+3. **File Storage:** Render's free plan wipes the local disk on every restart, so attachments go to a private Supabase bucket there. Setting `UPLOAD_DIR` switches back to disk and is safe only with a persistent disk.
 4. **Token Check on Every Request:** each REST call asks Supabase to validate the token (`ISSUE-07`).

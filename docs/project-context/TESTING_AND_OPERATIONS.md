@@ -43,7 +43,9 @@ The API checks these at startup and, if any are missing or invalid, exits with o
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Recommended. Used for sign-in; without it sign-in uses the service-role key | Client-safe key |
 | `WEB_ORIGIN` | **Required in production.** Web origins allowed to call the API, comma-separated; `*` is refused. Development default: localhost port 3000 | `https://app.example.com` |
 | `UPLOAD_URL_SECRET` | **Required in production.** Signs attachment links | At least 32 random characters |
-| `UPLOAD_DIR` | Where attachments are stored (default `apps/api/uploads`) | `/var/data/uploads` |
+| `STORAGE_DRIVER` | `local` (disk) or `supabase` (private bucket). Default: `supabase` if `SUPABASE_STORAGE_BUCKET` is set, or on Render without `UPLOAD_DIR`; otherwise `local` | `supabase` |
+| `SUPABASE_STORAGE_BUCKET` | Name of the bucket, created at startup if missing (default `issue-attachments`). It must not be public | `issue-attachments` |
+| `UPLOAD_DIR` | Where attachments are stored on disk (default `apps/api/uploads`). On Render, set it only with a persistent disk | `/var/data/uploads` |
 | `UPLOAD_MAX_BYTES` | Largest accepted file (default 15 MB) | `15728640` |
 | `UPLOAD_URL_TTL_SECONDS` | How long an attachment link works (default 1 hour) | `3600` |
 | `TRUST_PROXY` | Number of proxies in front of the API, for correct client IPs (default 1 in production, otherwise 0) | `1` |
@@ -57,6 +59,11 @@ The API checks these at startup and, if any are missing or invalid, exits with o
 | Variable Name | Purpose | Example / Format |
 | :--- | :--- | :--- |
 | `NEXT_PUBLIC_API_URL` | Base URL of the NestJS backend API. Read when the web app is **built**, so rebuild after changing it | `http://localhost:3001` |
+| `NEXT_PUBLIC_TURN_URL` | Optional TURN relay for calls between strict networks (`ISSUE-04`); several addresses separated by commas | `turn:turn.example.com:3478` |
+| `NEXT_PUBLIC_TURN_USERNAME`, `NEXT_PUBLIC_TURN_CREDENTIAL` | Account at the TURN provider | Set a usage limit there |
+| `NEXT_PUBLIC_ICE_SERVERS` | Instead of the above: a JSON list of WebRTC `iceServers` | `[{"urls":"stun:stun.example.com:3478"}]` |
+
+Everything that starts with `NEXT_PUBLIC_` becomes part of the web app and can be read by anybody who opens it.
 
 The web app never talks to Supabase directly.
 
@@ -124,7 +131,8 @@ The API is configured for deployment on the Render cloud platform via [`render.y
 - **Health Check:** Render calls `/health`, which does not touch the database. `/health/ready` also checks the database.
 - **Settings:** `WEB_ORIGIN` must be set by hand before the first deploy of 1.4.0 (`OPS-03`). `render.yaml` generates `UPLOAD_URL_SECRET` if Render manages the service from that file; otherwise set it by hand too.
 - **Node Version:** the root `package.json` sets none, so Render uses its default from when the service was created (24.21.0 for October 2026). A `NODE_VERSION` variable overrides that; it must be 22.12 or newer.
-- **Attachments:** stored on the instance's disk and served through signed links. The free plan wipes that disk on every deploy and restart (`ISSUE-05`).
+- **Attachments:** kept in a private Supabase bucket, because the free plan wipes the disk on every deploy and restart. The API prepares the bucket at startup. Do not set `UPLOAD_DIR` without a persistent disk: it switches back to the disk.
+- **Web app:** it is not part of `render.yaml`. Deploy it together with the API, with `NEXT_PUBLIC_API_URL` set during the build.
 
 ### "Exited with status 1"
 

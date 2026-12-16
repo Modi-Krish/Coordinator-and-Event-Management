@@ -30,10 +30,10 @@ services:
       # Generated once by Render. Rotating it invalidates links already issued.
       - key: UPLOAD_URL_SECRET
         generateValue: true
-      # NOTE: attachments are stored on the instance's local disk, which is
-      # ephemeral on the free plan: files disappear on every deploy/restart.
-      # Move to object storage (S3/R2) or attach a persistent disk and point
-      # UPLOAD_DIR at it before relying on uploads in production.
+      # NOTE: on Render, photos are kept in a private Supabase Storage bucket
+      # ("issue-attachments", created at startup with SUPABASE_SERVICE_ROLE_KEY),
+      # because the local disk is emptied on every deploy/restart. Do not set
+      # UPLOAD_DIR unless a persistent disk is attached: it switches back to disk.
       #
       # JWT_SECRET and SUPABASE_JWT_SECRET are no longer used for authentication
       # (Supabase validates the tokens) and can be deleted from the dashboard.

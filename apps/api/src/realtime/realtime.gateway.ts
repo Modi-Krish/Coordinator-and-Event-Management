@@ -46,6 +46,19 @@ const MAP_SOFT_LIMIT = 5_000;
 
 const HIERARCHY_DESIGNATIONS = ['MANAGER', 'FACULTY', 'INTERN', 'CORE'];
 
+/**
+ * Who sees everybody's position. The same people as in
+ * AuthorizationService.canViewUserLocation, so the live map moves for exactly
+ * those who can also open it.
+ */
+function canSeeAllLocations(user: SocketUser): boolean {
+  return (
+    user.roles.includes(Role.SUPERVISOR) ||
+    user.roles.includes(Role.ADMIN) ||
+    user.designations.some((d) => d.toUpperCase() === 'MANAGER')
+  );
+}
+
 /** Whether this user can legitimately be somebody's manager in the hierarchy. */
 function canManageOthers(user: SocketUser): boolean {
   return (
@@ -73,7 +86,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   private readonly lastPersistAt = new Map<string, number>();
   private readonly sharing = new Map<string, SharingState>();
   private readonly signalWindow = new Map<string, { start: number; count: number }>();
-  private readonly pairCache = new Map<string, { allowed: boolean; expires: number }>();
+  private readonly pairCache = new Map<string, { allowed: Promise<boolean>; expires: number }>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -145,7 +158,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       for (const designation of user.designations) {
         void client.join(`designation:${designation.toUpperCase()}`);
       }
-      if (user.roles.includes(Role.ADMIN)) void client.join('all_locations');
+      if (canSeeAllLocations(user)) void client.join('all_locations');
 
       // Rooms for the people this user manages — only for users who can manage.
       if (canManageOthers(user)) {
@@ -228,10 +241,10 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   }
 
   /**
-   * Cached `locationSharingEnabled`. An "on" answer is trusted for 15 s; an "off"
-   * answer only for 2 s, because the web client switches sharing on through the
-   * REST endpoint (which this process does not see) and the very next GPS fix
-   * must not be dropped. Either way a flood costs at most one read per interval.
+   * Cached `locationSharingEnabled`. An "on" answer is trusted for 15 s, an "off"
+   * answer only for 2 s, in case the flag was changed somewhere this process does
+   * not see (another instance, the database). Switching through the API updates
+   * the cache at once, see {@link announceSharing}.
    */
   private async isSharingEnabled(userId: string, now: number): Promise<boolean> {
     const cached = this.sharing.get(userId);
@@ -245,6 +258,24 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     const enabled = !!row?.locationSharingEnabled;
     this.bounded(this.sharing).set(userId, { enabled, checkedAt: now });
     return enabled;
+  }
+
+  /**
+   * Called after `locationSharingEnabled` was stored, by the REST endpoint and by
+   * the socket message alike: this process must act on it immediately (the very
+   * next position is accepted, or refused) and everybody who may see the person
+   * is told.
+   */
+  announceSharing(userId: string, enabled: boolean): void {
+    const now = Date.now();
+    this.bounded(this.sharing).set(userId, { enabled, checkedAt: now });
+    // Somebody who switches off and on again reappears with the very next position.
+    this.lastBroadcastAt.delete(userId);
+    this.server?.to([`managers_of:${userId}`, 'all_locations']).emit('location:sharing_changed', {
+      userId,
+      locationSharingEnabled: enabled,
+      timestamp: new Date(now).toISOString(),
+    });
   }
 
   @UseGuards(WsAuthGuard)
@@ -291,7 +322,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       accuracy: data.accuracy,
       timestamp: new Date(now).toISOString(),
     };
-    // Direct managers and administrators only (BR-COMMS-01).
+    // Direct managers and those who may see everybody's position (BR-COMMS-01).
     this.server.to([`managers_of:${user.sub}`, 'all_locations']).emit('location:update', locationData);
 
     return { status: 'ok' };
@@ -309,8 +340,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
     const now = Date.now();
     const cached = this.sharing.get(user.sub);
-    // The web client re-sends the current state on every GPS tick; a no-op
-    // costs nothing here (no DB write, no broadcast).
+    // Re-sending the current state costs nothing (no DB write, no broadcast).
     if (cached && cached.enabled === data.enabled && now - cached.checkedAt < LOCATION_PERSIST_INTERVAL_MS) {
       return { status: 'ok', locationSharingEnabled: data.enabled };
     }
@@ -319,13 +349,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       where: { id: user.sub },
       data: { locationSharingEnabled: data.enabled },
     });
-    this.bounded(this.sharing).set(user.sub, { enabled: data.enabled, checkedAt: now });
-
-    this.server.to([`managers_of:${user.sub}`, 'all_locations']).emit('location:sharing_changed', {
-      userId: user.sub,
-      locationSharingEnabled: data.enabled,
-      timestamp: new Date(now).toISOString(),
-    });
+    this.announceSharing(user.sub, data.enabled);
 
     return { status: 'ok', locationSharingEnabled: data.enabled };
   }
@@ -348,23 +372,41 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     return window.count > SIGNAL_MAX_PER_WINDOW;
   }
 
-  private async canTalkTo(user: SocketUser, otherUserId: string, now: number): Promise<boolean> {
+  /**
+   * The pending answer itself is cached, not just the result: an offer and the
+   * ICE candidates right behind it then wait for the same lookup and are relayed
+   * in the order they arrived. With separate lookups a candidate could overtake
+   * the offer.
+   */
+  private canTalkTo(user: SocketUser, otherUserId: string, now: number): Promise<boolean> {
     const key = `${user.sub}>${otherUserId}`;
     const hit = this.pairCache.get(key);
     if (hit && hit.expires > now) return hit.allowed;
 
+    const allowed = this.lookUpCanTalkTo(user, otherUserId);
+    this.bounded(this.pairCache).set(key, { allowed, expires: now + PAIR_CACHE_TTL_MS });
+    // A failed lookup is not an answer: the next message asks again.
+    allowed.catch(() => this.pairCache.delete(key));
+    return allowed;
+  }
+
+  private async lookUpCanTalkTo(user: SocketUser, otherUserId: string): Promise<boolean> {
     const other = await this.prisma.user.findUnique({
       where: { id: otherUserId },
       select: { id: true, roles: true, designations: true, isActive: true },
     });
-    const allowed =
+    return (
       !!other?.isActive &&
       (await this.authorization.canSignal(
         { userId: user.sub, roles: user.roles, designations: user.designations },
         other,
-      ));
-    this.bounded(this.pairCache).set(key, { allowed, expires: now + PAIR_CACHE_TTL_MS });
-    return allowed;
+      ))
+    );
+  }
+
+  /** Whether the person has the web app open anywhere (on this instance, `ISSUE-12`). */
+  private isOnline(userId: string): boolean {
+    return (this.server.sockets.adapter.rooms.get(`user:${userId}`)?.size ?? 0) > 0;
   }
 
   @UseGuards(WsAuthGuard)
@@ -377,9 +419,14 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     const now = Date.now();
     if (this.signalRateLimited(user.sub, now)) return { status: 'rate_limited' };
     if (!(await this.canTalkTo(user, data.targetUserId, now))) return { status: 'forbidden' };
+    // Say so instead of letting the caller listen to a phone that does not ring.
+    if (data.signal.type === 'offer' && !this.isOnline(data.targetUserId)) {
+      return { status: 'unavailable' };
+    }
 
     this.server.to(`user:${data.targetUserId}`).emit('call:signal', {
       fromUserId: user.sub,
+      callId: data.callId,
       callerName: user.name,
       isVideo: data.isVideo,
       signal: data.signal,
@@ -412,7 +459,17 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     if (this.signalRateLimited(user.sub, now)) return { status: 'rate_limited' };
     if (!(await this.canTalkTo(user, data.callerId, now))) return { status: 'forbidden' };
 
-    this.server.to(`user:${data.callerId}`).emit(event, { responderId: user.sub });
+    this.server.to(`user:${data.callerId}`).emit(event, {
+      responderId: user.sub,
+      callId: data.callId,
+      reason: data.reason,
+    });
+    // The call rings in every tab and on every device of this person; once one of
+    // them has dealt with it, the others stop.
+    client.to(`user:${user.sub}`).emit('call:handled', {
+      peerId: data.callerId,
+      callId: data.callId,
+    });
     return { status: 'ok' };
   }
 }

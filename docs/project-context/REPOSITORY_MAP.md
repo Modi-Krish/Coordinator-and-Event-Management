@@ -139,11 +139,14 @@ apps/web/
 ├── postcss.config.mjs                 # PostCSS Tailwind CSS v4 processor
 ├── tsconfig.json                      # TypeScript configuration
 ├── public/                            # Static assets
-│   └── maplibre-worker.mjs            # Local MapLibre web worker (bypasses CORS restrictions)
+│   ├── maplibre-worker.mjs            # Local MapLibre web worker (copied by the script below, do not edit)
+│   └── maplibre-gl-shared.mjs         # Part of the same worker
+├── scripts/
+│   └── copy-map-worker.mjs            # Runs before "dev" and "build"
 │
 └── src/
     ├── app/                           # Next.js App Router Structure
-    │   ├── layout.tsx                 # Root layout (Auth, Socket, Call providers, Sidebar)
+    │   ├── layout.tsx                 # Root layout (Auth, Socket, Location, Call providers, Sidebar)
     │   ├── loading.tsx                # Global loading fallback indicator
     │   ├── globals.css                # Global stylesheet, custom glassmorphism & crypto theme
     │   ├── page.tsx                   # Main Dashboard: Incident metrics & interactive map
@@ -158,14 +161,15 @@ apps/web/
     │   ├── calls/
     │   │   └── page.tsx               # Contact list and dialer (no call history yet)
     │   ├── map/
-    │   │   └── page.tsx               # Issue and staff positions (a plain box, not a map yet)
+    │   │   └── page.tsx               # Live map: staff positions and open issues
     │   └── landing/
     │       └── page.tsx               # High-fidelity glassmorphism marketing & showcase page
     │
     ├── components/                    # Reusable Client Components
     │   ├── AuthProvider.tsx           # Authentication state, sign-in form
     │   ├── IssueDetailModal.tsx       # Issue details, status steps, photos, history
-    │   ├── LocationSharingControl.tsx # Starts and stops sharing the user's position
+    │   ├── LocationSharingControl.tsx # Button and status for sharing the user's position
+    │   ├── LocationSharingProvider.tsx # Reads GPS and sends the user's position
     │   ├── Sidebar.tsx                # Primary navigation sidebar & live notification drawer
     │   ├── SocketProvider.tsx         # Socket.io client connection and state wrapper
     │   └── CallProvider.tsx           # WebRTC peer connection manager, audio/video modal
@@ -173,7 +177,10 @@ apps/web/
     └── lib/                           # Utility & API Libraries
         ├── api.ts                     # fetchAPI wrapper, attachment upload and links
         ├── issueList.ts               # Adds or replaces an issue in a list on live events
+        ├── issueWorkflow.ts           # Status steps offered in menus (mirrors BR-ISSUE-02)
         ├── useCurrentUser.ts          # Signed-in user and role checks (display only)
+        ├── useStaffLocations.ts       # Staff positions for the dashboard and the map
+        ├── webrtc.ts                  # STUN/TURN settings, microphone and camera, ringtone
         └── utils.ts                   # Styling utilities (clsx, tailwind-merge)
 ```
 

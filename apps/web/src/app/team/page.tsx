@@ -15,6 +15,12 @@ const ROLE_LABELS: Record<string, string> = {
   CITIZEN: "Citizen",
 };
 
+/**
+ * Only STAFF with the COORDINATOR designation receive new issues automatically. A
+ * supervisor with that designation would lose the right to assign issues.
+ */
+const DEFAULT_DESIGNATION: Record<string, string> = { STAFF: "COORDINATOR", CITIZEN: "STUDENT" };
+
 function primaryRole(roles: string[]): string {
   for (const r of ["ADMIN", "SUPERVISOR", "STAFF", "CITIZEN"]) {
     if (roles.includes(r)) return r;
@@ -264,14 +270,15 @@ export default function TeamPage() {
                   )}
                 </div>
 
-                <div className="flex gap-2.5 w-full mt-auto">
+                {!member.isActive && <p className="text-xs text-[#94A3B8] mt-auto py-2">Account deactivated</p>}
+                {member.isActive && member.id !== currentUser?.id && <div className="flex gap-2.5 w-full mt-auto">
                   <button
                     onClick={() => initiateCall(member.id, member.name, false)}
                     className="flex-1 btn-primary py-2 sm:py-2.5 text-[11px] sm:text-xs tracking-wider flex items-center justify-center gap-1.5 min-h-[40px]"
                   >
                     <PhoneCall size={14} /> Call
                   </button>
-                </div>
+                </div>}
               </div>
             );
           })}
@@ -403,7 +410,7 @@ export default function TeamPage() {
                         setFormData({
                           ...formData,
                           role: nextRole,
-                          designation: nextRole === "CITIZEN" ? "STUDENT" : formData.designation,
+                          designation: DEFAULT_DESIGNATION[nextRole] ?? "",
                         });
                       }}
                       className="crypto-input w-full text-xs sm:text-sm"

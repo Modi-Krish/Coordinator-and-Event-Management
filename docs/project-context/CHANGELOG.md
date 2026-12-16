@@ -4,6 +4,30 @@ This changelog records verified software modifications, architectural milestones
 
 ---
 
+## [1.4.2] — 2026-12-16
+
+### Calls, Live Map, Team Page, Dashboard, Session and Photo Storage: Finished and Tested
+- **Summary:** 1.4.1 repaired six broken features but had not been run end to end. Running it in a real browser showed remaining faults; this release fixes them. The database schema is unchanged. Deploy the API and the web app together.
+- **Calls (`ISSUE-20`):**
+  - Each call has its own id, so signals from an earlier call can no longer disturb the current one.
+  - Sound plays through its own `<audio>` element. Before, a video call stayed silent until the first picture arrived.
+  - Handled: no camera, microphone refused, busy, offline, declined, missed, no answer after 45 seconds, both people calling at once, the same user in two tabs, a server restart during the call, and closing the page. The camera and microphone are always released.
+  - New `GET /calls/contacts`: the people the caller may call. The Calls page used to list only direct reports, so coordinators could not call their own manager. Nobody can call themselves any more.
+  - Added a ringtone. Several TURN addresses can be given, separated by commas; faulty settings fall back to STUN.
+- **Live map and location sharing (`ISSUE-21`, `ISSUE-22`):**
+  - Sharing now runs in one place for the whole app (`LocationSharingProvider`). It keeps running when the user changes page, resumes after a reload, and sends a position at least every minute, so a person standing still no longer turns stale.
+  - Only the device where sharing was switched on sends positions. Signing out stops it.
+  - **Changed access:** supervisors and the `MANAGER` designation now receive the live position feed. They could already read the same positions over REST (`BR-COMMS-01`).
+- **Session (`ISSUE-08`):** an outage of the API or Supabase no longer signs the user out, and two tabs no longer use up each other's refresh token. Signing in or out applies to all tabs.
+- **Team page (`ISSUE-23`):** sensible default designation per role; no Call button for yourself or for deactivated accounts.
+- **Dashboard (`ISSUE-26`):** "unassigned" and "overdue" count open work only; the team figure counts active staff without citizens; "live" comes from actual positions.
+- **Photos (`ISSUE-05`):** the private bucket is prepared when the API starts, and a bucket that is public is refused. A Supabase rate limit (`429`) counts as a temporary error.
+- **Build:** `npm run dev` and `npm run build` copy the map worker from the installed MapLibre version, so the two cannot drift apart.
+- **Verification:**
+  - `npm run test -w apps/api`: 527 of 527 tests in 21 files. `npm run lint -w apps/api`: no findings. Both production builds pass.
+  - Chrome against the real API, a throwaway PostgreSQL and a simulated Supabase: 85 of 85 checks.
+  - Not tested: the real Supabase project and its storage, a real TURN relay, phones, Safari and Firefox.
+
 ## [1.4.1] — 2026-12-15
 
 ### Runtime, Session, Map, Team, Call & Persistent Storage Fixes
@@ -13,11 +37,12 @@ This changelog records verified software modifications, architectural milestones
   - **Persistent Attachment Storage (`ISSUE-05`):** Added `SupabaseStorageService` and `RoutingStorageService` behind `IStorageService`, plus `getStorageDriver` / `getSupabaseStorageBucket` in `common/env.ts`. Automatically stores attachments in a private Supabase Storage bucket when `RENDER=true` without `UPLOAD_DIR` (or when `STORAGE_DRIVER=supabase` / `SUPABASE_STORAGE_BUCKET` is set), and `FilesController` issues `302` redirects to short-lived signed storage URLs.
   - **Locations & Dashboard Stats (`ISSUE-21`, `ISSUE-26`):** `UsersService.getTeamLocations` now includes latest `lat`, `lng`, and `accuracy` when `locationSharingEnabled` is `true`; `IssuesService.getDashboardStats` now counts all open issue states (`REPORTED`, `RECEIVED`, `ASSIGNED`, `ACCEPTED`, `IN_PROGRESS`, `ESCALATED`), completed states (`RESOLVED`, `VERIFIED`, `CLOSED`), and `critical` open issues.
 - **Frontend Changes:**
-  - **WebRTC Calls (`ISSUE-20`):** Fixed stale `targetId` closure in `CallProvider.tsx`, queued early ICE candidates until `remoteDescription` is set, kept audio media elements mounted without `display: none`, displayed remote/local `<video>` elements with camera toggle for video calls, and auto-rejected second incoming calls while busy.
-  - **Live Map & Location Sharing (`ISSUE-21`, `ISSUE-22`):** Fixed `map/page.tsx` to call `/users/locations`, read `locationSharingEnabled`, render a MapLibre GL map with layer filters, and reload on socket reconnect. Updated `LocationSharingControl.tsx` to resume `watchPosition` on reload when enabled and sync sibling instances.
+  - **WebRTC Calls (`ISSUE-20`):** Fixed stale `targetId` closure in `CallProvider.tsx`, queued early ICE candidates until `remoteDescription` is set, switched audio-only calls to a dedicated `<audio>` element with gesture priming and reference-stable `srcObject` assignment, displayed remote/local `<video>` elements with camera toggle for video calls, surfaced real ICE/connection status (`Connecting media...` vs `Connected`), checked socket `call:signal` acks, added optional `NEXT_PUBLIC_TURN_*` / `NEXT_PUBLIC_ICE_SERVERS` support, and auto-rejected second incoming calls while busy.
+  - **Live Map & Location Sharing (`ISSUE-21`, `ISSUE-22`):** Fixed `map/page.tsx` to call `/users/locations`, read `locationSharingEnabled`, render a MapLibre GL map with layer filters, `Dark`/`Streets` basemap switcher, `Recenter` control, visible staff labels, and reload on socket reconnect; synced `/public/maplibre-worker.mjs` and `/public/maplibre-gl-shared.mjs` to `maplibre-gl@6.12.0` and replaced dynamic `<Map key>` remounting with `MapRef` `jumpTo`/`flyTo` on both `/map` and `/`. Updated `LocationSharingControl.tsx` to resume `watchPosition` on reload when enabled and sync sibling instances.
   - **Team Page (`ISSUE-23`, `ISSUE-10`):** Fixed `roles[]` / `designations[]` mapping, enabled user creation for `ADMIN` and `SUPERVISOR`, fixed search crashes, wired role filtering, and displayed the one-time `temporaryPassword` with a copy button after creation.
   - **Dashboard (`ISSUE-26`):** Wired `app/page.tsx` to `GET /issues/stats/dashboard` and `GET /users/locations`, fixed `CRITICAL`/escalation checks, computed real average resolution times, and replaced hardcoded `"online"` / `"0"` indicators.
   - **Auto Token Renewal (`ISSUE-08`):** Updated `lib/api.ts`, `AuthProvider.tsx`, `SocketProvider.tsx`, and `Sidebar.tsx` to store `refresh_token`, proactively refresh before expiry, deduplicate `401` retries, and reconnect sockets on renewal.
+  - **Legal Status Transition Menus (`ISSUE-24`):** Added `lib/issueWorkflow.ts` mirroring `BR-ISSUE-02` / `BR-ISSUE-04` and wired `issues/page.tsx`, `tasks/page.tsx`, and `IssueDetailModal.tsx` to display only valid next status steps, guard against no-op transitions, and reload lists on socket reconnect.
 - **Verification:**
   - `npm run test -w apps/api` passed 492/492 tests in 21 files.
   - `npm run lint -w apps/api` passed with 0 warnings and 0 errors.

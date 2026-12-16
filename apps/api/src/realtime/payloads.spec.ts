@@ -72,6 +72,11 @@ describe('parseCallSignalPayload', () => {
     expect(parseCallSignalPayload({ targetUserId: UUID, signal: offer, isVideo: 'yes' })?.isVideo).toBeUndefined();
   });
 
+  it('passes the call id on only when it is a UUID', () => {
+    expect(parseCallSignalPayload({ targetUserId: UUID, signal: offer, callId: UUID })?.callId).toBe(UUID);
+    expect(parseCallSignalPayload({ targetUserId: UUID, signal: offer, callId: { a: 1 } })?.callId).toBeUndefined();
+  });
+
   it('does not pass through unknown top-level fields (e.g. a forged callerName)', () => {
     const parsed = parseCallSignalPayload({ targetUserId: UUID, signal: offer, callerName: 'The CEO' });
     expect(parsed).not.toBeNull();
@@ -97,6 +102,17 @@ describe('parseCallSignalPayload', () => {
 });
 
 describe('parseCallPeerPayload', () => {
+  it('keeps the call id and a known reason, and drops anything else', () => {
+    expect(parseCallPeerPayload({ callerId: UUID, callId: UUID, reason: 'busy' })).toEqual({
+      callerId: UUID,
+      callId: UUID,
+      reason: 'busy',
+    });
+    const odd = parseCallPeerPayload({ callerId: UUID, callId: 'x', reason: '<b>hi</b>', name: 'The CEO' });
+    expect(odd).toEqual({ callerId: UUID });
+    expect(odd).not.toHaveProperty('name');
+  });
+
   it('requires a UUID callerId', () => {
     expect(parseCallPeerPayload({ callerId: UUID })).toEqual({ callerId: UUID });
     expect(parseCallPeerPayload({ callerId: 'nope' })).toBeNull();

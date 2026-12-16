@@ -1,15 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchAPI } from "@/lib/api";
 import { upsertIssue } from "@/lib/issueList";
-import { PhoneCall, Filter, Navigation2, Activity, WifiOff } from "lucide-react";
+import { PhoneCall, Filter, Navigation2, Activity, WifiOff, Crosshair, Layers } from "lucide-react";
 import { useSocket } from "@/components/SocketProvider";
 import { useCall } from "@/components/CallProvider";
 import { LocationSharingControl } from "@/components/LocationSharingControl";
+import { useLocationSharing } from "@/components/LocationSharingProvider";
 import { useCurrentUser, isCoordinator } from "@/lib/useCurrentUser";
+import { useStaffLocations, type StaffLocation } from "@/lib/useStaffLocations";
 import { IssueDetailModal } from "@/components/IssueDetailModal";
-import Map, { Marker, NavigationControl } from "react-map-gl/maplibre";
+import Map, { Marker, NavigationControl, type MapRef } from "react-map-gl/maplibre";
 import 'maplibre-gl/dist/maplibre-gl.css';
 import * as maplibregl from 'maplibre-gl';
 
@@ -18,31 +20,55 @@ if (typeof window !== 'undefined') {
 }
 
 type MapFilter = 'ALL' | 'STAFF' | 'ISSUES' | 'LIVE_STAFF';
+type MapTheme = 'DARK' | 'STREETS';
+
+const MAP_STYLES: Record<MapTheme, string> = {
+  DARK: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+  STREETS: "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json",
+};
 
 export default function LiveMapPage() {
   const [issues, setIssues] = useState<any[]>([]);
-  const [teamLocations, setTeamLocations] = useState<any[]>([]);
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [mapFilter, setMapFilter] = useState<MapFilter>('ALL');
+  const [mapTheme, setMapTheme] = useState<MapTheme>('DARK');
   const [showLegend, setShowLegend] = useState(false);
+  const mapRef = useRef<MapRef | null>(null);
+  const hasCenteredRef = useRef(false);
   const { socket, isConnected } = useSocket();
   const { initiateCall } = useCall();
   const currentUser = useCurrentUser();
+  const allLocations = useStaffLocations();
+  const { position: ownPosition } = useLocationSharing();
+
+  // While this browser is sharing, its own position is the freshest one.
+  const teamLocations = useMemo<StaffLocation[]>(() => {
+    if (!ownPosition || !currentUser) return allLocations;
+    return [
+      ...allLocations.filter((u) => u.userId !== currentUser.id),
+      {
+        userId: currentUser.id,
+        name: `${currentUser.name} (you)`,
+        designations: currentUser.designations ?? [],
+        sharing: true,
+        lat: ownPosition.lat,
+        lng: ownPosition.lng,
+        seenAt: null,
+        locationStatus: 'LIVE',
+      },
+    ];
+  }, [allLocations, ownPosition, currentUser]);
 
   const loadData = useCallback(async () => {
     try {
-      const [issuesData, locationsData] = await Promise.all([
-        fetchAPI('/issues').catch(() => []),
-        fetchAPI('/users/locations').catch(() => []),
-      ]);
+      const issuesData = await fetchAPI('/issues');
 
       setIssues(
         (issuesData || []).filter(
           (i: any) => i.status !== 'RESOLVED' && i.status !== 'CLOSED' && i.status !== 'VERIFIED' && i.status !== 'REJECTED',
         ),
       );
-      setTeamLocations(Array.isArray(locationsData) ? locationsData : []);
     } catch (err) {
       console.error("Failed to load map data", err);
     }
@@ -59,45 +85,9 @@ export default function LiveMapPage() {
     }
   }, [isConnected, loadData]);
 
-  // Socket updates for real-time location stream & issue movements
+  // Issue events; positions are handled by useStaffLocations
   useEffect(() => {
     if (!socket || !isConnected) return;
-
-    const handleLocationUpdate = (data: any) => {
-      setTeamLocations((prev) => {
-        const exists = prev.some((u) => u.userId === data.userId);
-        if (!exists) {
-          return prev;
-        }
-        return prev.map((u) =>
-          u.userId === data.userId
-            ? {
-                ...u,
-                lat: data.lat,
-                lng: data.lng,
-                locationSharingEnabled: true,
-                locationStatus: 'LIVE',
-                lastLocationAt: data.timestamp || new Date().toISOString(),
-              }
-            : u,
-        );
-      });
-    };
-
-    const handleSharingChanged = (data: any) => {
-      const enabled = Boolean(data.locationSharingEnabled ?? data.enabled);
-      setTeamLocations((prev) =>
-        prev.map((u) =>
-          u.userId === data.userId
-            ? {
-                ...u,
-                locationSharingEnabled: enabled,
-                locationStatus: enabled ? (u.lastLocationAt ? 'LIVE' : 'UNAVAILABLE') : 'SHARING_DISABLED',
-              }
-            : u,
-        ),
-      );
-    };
 
     const handleIssueNew = (issue: any) => {
       if (issue.locationLat != null && issue.locationLng != null) {
@@ -118,15 +108,11 @@ export default function LiveMapPage() {
       setIssues((prev) => prev.filter((i) => i.id !== issueId));
     };
 
-    socket.on('location:update', handleLocationUpdate);
-    socket.on('location:sharing_changed', handleSharingChanged);
     socket.on('issue:new', handleIssueNew);
     socket.on('issue:updated', handleIssueUpdated);
     socket.on('issue:deleted', handleIssueDeleted);
 
     return () => {
-      socket.off('location:update', handleLocationUpdate);
-      socket.off('location:sharing_changed', handleSharingChanged);
       socket.off('issue:new', handleIssueNew);
       socket.off('issue:updated', handleIssueUpdated);
       socket.off('issue:deleted', handleIssueDeleted);
@@ -135,7 +121,7 @@ export default function LiveMapPage() {
 
   const activeUserPoints = useMemo(() => {
     const withCoords = teamLocations.filter(
-      (u) => u.lat != null && u.lng != null && u.locationSharingEnabled && u.locationStatus !== 'SHARING_DISABLED',
+      (u) => u.lat !== null && u.lng !== null && u.sharing,
     );
     if (mapFilter === 'ISSUES') return [];
     if (mapFilter === 'LIVE_STAFF') return withCoords.filter((u) => u.locationStatus === 'LIVE');
@@ -167,6 +153,24 @@ export default function LiveMapPage() {
       defaultZoom: 12,
     };
   }, [activeUserPoints, activeIssuePoints]);
+
+  const recenterMap = useCallback(() => {
+    if (!mapRef.current || totalLocatedPoints === 0) return;
+    mapRef.current.flyTo({
+      center: [centerLng, centerLat],
+      zoom: 14,
+      duration: 700,
+    });
+  }, [centerLat, centerLng, totalLocatedPoints]);
+
+  // Center the map once when the first located staff/issue coordinates arrive,
+  // without remounting the WebGL canvas on subsequent GPS ticks.
+  useEffect(() => {
+    if (totalLocatedPoints > 0 && !hasCenteredRef.current && mapRef.current) {
+      hasCenteredRef.current = true;
+      mapRef.current.jumpTo({ center: [centerLng, centerLat], zoom: 14 });
+    }
+  }, [totalLocatedPoints, centerLat, centerLng]);
 
   const cycleFilter = () => {
     const order: MapFilter[] = ['ALL', 'STAFF', 'LIVE_STAFF', 'ISSUES'];
@@ -200,6 +204,22 @@ export default function LiveMapPage() {
           >
             <Filter size={15} className="mr-2" /> {filterLabel[mapFilter]}
           </button>
+          <button
+            onClick={() => setMapTheme((prev) => (prev === 'DARK' ? 'STREETS' : 'DARK'))}
+            className="btn-outline text-xs sm:text-[13px] min-h-[40px] flex items-center justify-center"
+            title="Switch map basemap style"
+          >
+            <Layers size={15} className="mr-2" /> {mapTheme === 'DARK' ? 'Streets' : 'Dark'}
+          </button>
+          {totalLocatedPoints > 0 && (
+            <button
+              onClick={recenterMap}
+              className="btn-outline text-xs sm:text-[13px] min-h-[40px] flex items-center justify-center"
+              title="Center on active markers"
+            >
+              <Crosshair size={15} className="mr-2" /> Recenter
+            </button>
+          )}
         </div>
       </header>
 
@@ -235,15 +255,21 @@ export default function LiveMapPage() {
           </div>
         </div>
 
-        <div className="flex-1 bg-[#0F1115] relative overflow-hidden rounded-lg">
+        <div className="flex-1 bg-[#0F1115] relative overflow-hidden rounded-lg min-h-[400px]">
           <Map
-            key={`${totalLocatedPoints > 0 ? 'located' : 'empty'}-${Math.round(centerLat * 100)}-${Math.round(centerLng * 100)}`}
+            ref={mapRef}
             initialViewState={{
               longitude: centerLng,
               latitude: centerLat,
-              zoom: defaultZoom,
+              zoom: totalLocatedPoints > 0 ? 14 : defaultZoom,
             }}
-            mapStyle="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"
+            onLoad={() => {
+              if (totalLocatedPoints > 0 && !hasCenteredRef.current) {
+                hasCenteredRef.current = true;
+                mapRef.current?.jumpTo({ center: [centerLng, centerLat], zoom: 14 });
+              }
+            }}
+            mapStyle={MAP_STYLES[mapTheme]}
             style={{ width: '100%', height: '100%' }}
             onClick={() => setSelectedUserId(null)}
           >
@@ -270,15 +296,15 @@ export default function LiveMapPage() {
             ))}
 
             {activeUserPoints.map((u) => (
-              <Marker key={u.userId} longitude={u.lng} latitude={u.lat} anchor="center">
+              <Marker key={u.userId} longitude={u.lng!} latitude={u.lat!} anchor="center">
                 <MapMarker
                   designation={u.designations?.[0] || 'Staff'}
                   name={u.name}
                   locationStatus={u.locationStatus}
-                  lastLocationAt={u.lastLocationAt}
+                  seenAt={u.seenAt}
                   isOpen={selectedUserId === u.userId}
                   onToggle={() => setSelectedUserId((prev) => (prev === u.userId ? null : u.userId))}
-                  onCall={() => initiateCall(u.userId, u.name, false)}
+                  onCall={u.userId === currentUser?.id ? undefined : () => initiateCall(u.userId, u.name, false)}
                 />
               </Marker>
             ))}
@@ -309,7 +335,7 @@ export default function LiveMapPage() {
   );
 }
 
-function MapMarker({ designation, name, locationStatus, lastLocationAt, isOpen, onToggle, onCall }: any) {
+function MapMarker({ designation, name, locationStatus, seenAt, isOpen, onToggle, onCall }: any) {
   const isLive = locationStatus === 'LIVE';
   const isStale = locationStatus === 'STALE';
 
@@ -332,12 +358,12 @@ function MapMarker({ designation, name, locationStatus, lastLocationAt, isOpen, 
               {isLive ? 'LIVE' : isStale ? 'STALE' : locationStatus}
             </span>
           </div>
-          {lastLocationAt && (
+          {seenAt && (
             <p className="text-[9px] text-[#94A3B8]/70 mt-1">
-              Last seen: {new Date(lastLocationAt).toLocaleTimeString()}
+              Last seen: {new Date(seenAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'medium' })}
             </p>
           )}
-          <div className="flex items-center gap-2 mt-3 pt-3 border-t border-[#1E293B]">
+          {onCall && <div className="flex items-center gap-2 mt-3 pt-3 border-t border-[#1E293B]">
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -347,7 +373,7 @@ function MapMarker({ designation, name, locationStatus, lastLocationAt, isOpen, 
             >
               <PhoneCall size={11} /> CALL
             </button>
-          </div>
+          </div>}
         </div>
 
         {/* Marker */}
@@ -355,6 +381,9 @@ function MapMarker({ designation, name, locationStatus, lastLocationAt, isOpen, 
           <span className="text-xs font-heading font-bold text-white">{name.substring(0, 2).toUpperCase()}</span>
         </div>
         <div className={`w-3.5 h-3.5 rounded-full border-2 border-[#0F1115] absolute -bottom-0.5 -right-0.5 ${isLive ? 'bg-emerald-400' : isStale ? 'bg-amber-400' : 'bg-[#1E293B]'} shadow-[0_0_8px_currentColor]`}></div>
+        <span className="mt-1.5 text-[10px] font-mono font-semibold text-white bg-[#030304]/90 border border-[#1E293B] px-2 py-0.5 rounded shadow whitespace-nowrap">
+          {name}
+        </span>
       </div>
     </div>
   );

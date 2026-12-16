@@ -17,8 +17,9 @@ import {
   Radio
 } from "lucide-react";
 import { useSocket } from "./SocketProvider";
-import { fetchAPI, clearStoredSession } from "@/lib/api";
+import { fetchAPI, endSession } from "@/lib/api";
 import { LocationSharingControl } from "./LocationSharingControl";
+import { useLocationSharing } from "./LocationSharingProvider";
 
 export function Sidebar() {
   const pathname = usePathname();
@@ -28,6 +29,7 @@ export function Sidebar() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<{title: string, message: string} | null>(null);
   const { socket, isConnected } = useSocket();
+  const { status: sharingStatus, stop: stopSharing } = useLocationSharing();
 
   const loadNotifications = async () => {
     try {
@@ -87,13 +89,18 @@ export function Sidebar() {
     } catch(_e) {}
   };
 
-  const handleLogout = () => {
-    clearStoredSession();
-    window.location.reload();
+  const handleLogout = async () => {
+    // Nobody is tracked after signing out; do not wait long for a slow server.
+    if (sharingStatus !== "off" && sharingStatus !== "elsewhere") {
+      await Promise.race([stopSharing(), new Promise((done) => setTimeout(done, 2000))]);
+    }
+    endSession();
   };
 
   const unreadCount = notifications.filter(n => !n.isRead).length;
   const isCoordinatorUser = user?.designations?.map((d: string) => d.toUpperCase()).includes("COORDINATOR");
+  // Whoever is being shared can always see it and stop it.
+  const showLocationControl = isCoordinatorUser || sharingStatus !== "off";
 
   return (
     <>
@@ -190,7 +197,7 @@ export function Sidebar() {
         </nav>
 
         <div className="pt-3 border-t border-[#1E293B] space-y-3 mt-auto">
-          {isCoordinatorUser && (
+          {showLocationControl && (
             <div className="pb-2 border-b border-[#1E293B]">
               <LocationSharingControl />
             </div>
@@ -251,7 +258,7 @@ export function Sidebar() {
         </nav>
 
         <div className="p-4 border-t border-[#1E293B] space-y-3">
-          {isCoordinatorUser && (
+          {showLocationControl && (
             <div className="pb-3 border-b border-[#1E293B]">
               <LocationSharingControl />
             </div>

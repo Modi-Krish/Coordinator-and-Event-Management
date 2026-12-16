@@ -9,6 +9,7 @@ import {
   isSupervisorOrAdmin,
   canVerifyIssues,
 } from "@/lib/useCurrentUser";
+import { getAllowedStatusOptions } from "@/lib/issueWorkflow";
 import {
   X,
   CheckCircle2,
@@ -72,6 +73,17 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
   const isReporter = issue?.reportedById === currentUser?.id;
   const canUploadProof = isAssignee || isSupervisor || isReporter;
 
+  const allowedStatusOptions = getAllowedStatusOptions(issue, currentUser);
+
+  // Keep selectedNewStatus aligned with the first valid transition whenever issue changes
+  useEffect(() => {
+    if (!issue) return;
+    setSelectedNewStatus((prev) => {
+      if (allowedStatusOptions.some((opt) => opt.value === prev)) return prev;
+      return allowedStatusOptions[0]?.value ?? "";
+    });
+  }, [issue?.id, issue?.status, currentUser?.id]);
+
   // Load issue details & audit history
   const loadIssueData = useCallback(async (id: string) => {
     try {
@@ -83,7 +95,6 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
       ]);
       setIssue(issueData);
       setHistory(historyData);
-      setSelectedNewStatus(issueData.status);
     } catch (err: any) {
       console.error("Failed to load issue details", err);
       setLoadError(err.message || "Failed to load issue details");
@@ -156,7 +167,7 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
 
   // Status transition handler
   async function handleStatusChange(newStatus: string, customRemarks?: string) {
-    if (!issueId || !newStatus) return;
+    if (!issueId || !newStatus || newStatus === issue?.status) return;
     try {
       setIsUpdatingStatus(true);
       const res = await fetchAPI(`/issues/${issueId}/status`, {
@@ -484,7 +495,7 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
                       </button>
                     )}
 
-                    {isAssignee && issue.status === "ACCEPTED" && (
+                    {isAssignee && (issue.status === "ACCEPTED" || issue.status === "ESCALATED") && (
                       <button
                         onClick={() => handleStatusChange("IN_PROGRESS", "Coordinator began on-site work")}
                         disabled={isUpdatingStatus}
@@ -494,7 +505,7 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
                       </button>
                     )}
 
-                    {isAssignee && issue.status === "IN_PROGRESS" && (
+                    {isAssignee && (issue.status === "IN_PROGRESS" || issue.status === "ESCALATED") && (
                       <button
                         onClick={() => handleStatusChange("RESOLVED", "Coordinator finished task/fix")}
                         disabled={isUpdatingStatus}
@@ -526,7 +537,7 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
                     )}
 
                     {/* Advanced toggle for custom remarks / status selection */}
-                    {(isSupervisor || isAssignee) && (
+                    {allowedStatusOptions.length > 0 && (
                       <button
                         onClick={() => setShowAdvancedStatus(!showAdvancedStatus)}
                         className="btn-outline text-xs py-2 px-3 text-[#94A3B8] hover:text-white"
@@ -553,19 +564,11 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
                           onChange={(e) => setSelectedNewStatus(e.target.value)}
                           className="w-full crypto-input text-xs"
                         >
-                          <option value="REPORTED">Reported</option>
-                          <option value="ASSIGNED">Assigned</option>
-                          <option value="ACCEPTED">Accepted</option>
-                          <option value="IN_PROGRESS">In Progress</option>
-                          <option value="RESOLVED">Resolved</option>
-                          {canVerify && (
-                            <>
-                              <option value="VERIFIED">Verified ✓</option>
-                              <option value="CLOSED">Closed</option>
-                              <option value="ESCALATED">Escalated</option>
-                              <option value="REJECTED">Rejected</option>
-                            </>
-                          )}
+                          {allowedStatusOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value} className="bg-[#030304]">
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
 
@@ -592,7 +595,7 @@ export function IssueDetailModal({ issueId, onClose, onUpdated }: IssueDetailMod
                       </button>
                       <button
                         onClick={() => handleStatusChange(selectedNewStatus, statusRemarks)}
-                        disabled={isUpdatingStatus || selectedNewStatus === issue.status}
+                        disabled={isUpdatingStatus || !selectedNewStatus || selectedNewStatus === issue.status}
                         className="btn-primary text-xs py-1.5 px-4 disabled:opacity-50"
                       >
                         {isUpdatingStatus ? "Applying..." : "Confirm Transition"}

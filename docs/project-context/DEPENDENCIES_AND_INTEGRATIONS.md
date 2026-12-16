@@ -6,7 +6,9 @@
 | :--- | :--- | :--- |
 | **Supabase GoTrue Auth** | Central user authentication & password hashing | [`SupabaseAdminService`](../../apps/api/src/common/supabase-admin.service.ts), the only place that creates a Supabase client (`admin.createUser`, `admin.deleteUser`, `signInWithPassword`, `getUser`) |
 | **Supabase PostgreSQL** | Cloud-hosted relational database | Prisma ORM via connection pooler (`DATABASE_URL`) & direct (`DIRECT_URL`) |
-| **Google STUN Servers** | Public STUN servers for WebRTC NAT traversal | `CallProvider.tsx` (`stun:stun.l.google.com:19302`, `stun:stun1.l.google.com:19302`) |
+| **Supabase Storage** | Private bucket for photos and videos on Render | [`supabase-storage.service.ts`](../../apps/api/src/storage/supabase-storage.service.ts) |
+| **Google STUN Servers** | Public STUN servers for WebRTC NAT traversal | [`webrtc.ts`](../../apps/web/src/lib/webrtc.ts) (`stun:stun.l.google.com:19302`, `stun:stun1.l.google.com:19302`) |
+| **TURN relay** (optional, none configured) | Connects calls between strict networks | `NEXT_PUBLIC_TURN_*`, read by the same file |
 | **Render Cloud Platform** | Hosting platform for backend web service | Root [`render.yaml`](../../render.yaml) blueprint |
 
 ---

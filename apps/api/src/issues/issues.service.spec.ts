@@ -729,5 +729,19 @@ describe('IssuesService', () => {
       expect(openWhere.status.in).not.toContain(IssueStatus.VERIFIED);
       expect(openWhere.status.in).not.toContain(IssueStatus.REJECTED);
     });
+
+    it('a rejected task is not overdue, and a closed issue without assignee is not waiting for one', async () => {
+      await h.service.getDashboardStats(citizen);
+      const wheres = h.prisma.issue.count.mock.calls.map(([arg]: any) => arg.where);
+
+      const overdue = wheres.find((w: any) => w.deadline);
+      const unassigned = wheres.find((w: any) => w.assignedToId === null);
+      for (const where of [overdue, unassigned]) {
+        for (const done of [IssueStatus.REJECTED, IssueStatus.RESOLVED, IssueStatus.VERIFIED, IssueStatus.CLOSED]) {
+          expect(where.status.in).not.toContain(done);
+        }
+        expect(where.status.in).toContain(IssueStatus.ESCALATED);
+      }
+    });
   });
 });

@@ -33,12 +33,17 @@ interface AuthErrorLike {
   message?: string;
 }
 
-/** Network failures and Supabase 5xx — not the caller's fault. */
+/**
+ * Network failures, Supabase 5xx and its rate limit (429) — not the caller's
+ * fault. All users share this server's address as far as Supabase is concerned,
+ * so a 429 says nothing about the token or password it answered: treating it as
+ * a refusal would sign people out.
+ */
 function isTransient(error: AuthErrorLike | null | undefined): boolean {
   if (!error) return false;
   return (
     error.name === 'AuthRetryableFetchError' ||
-    (typeof error.status === 'number' && (error.status === 0 || error.status >= 500))
+    (typeof error.status === 'number' && (error.status === 0 || error.status === 429 || error.status >= 500))
   );
 }
 
@@ -219,11 +224,18 @@ export class SupabaseAdminService {
     }
   }
 
-  private async ensurePrivateBucket(bucket: string): Promise<void> {
+  /** Creates the bucket when it is missing and refuses to use a public one. */
+  async ensurePrivateBucket(bucket: string): Promise<void> {
     if (this.ensuredBuckets.has(bucket)) return;
     try {
       const { data, error } = await this.admin.storage.getBucket(bucket);
       if (data) {
+        if (data.public) {
+          this.logger.error(
+            `Storage bucket "${bucket}" is public, so anyone could open the attachments. Make it private in Supabase (Storage → Edit bucket).`,
+          );
+          throw new ServiceUnavailableException('Attachment storage unavailable');
+        }
         this.ensuredBuckets.add(bucket);
         return;
       }

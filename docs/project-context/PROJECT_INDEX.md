@@ -1,14 +1,14 @@
 # Project Context Index
 
 **Repository:** `realtime-coordinator-system` (Coordinator & Issue Management Platform)  
-**Last Verified Revision:** `5909c5a` plus the 1.4.0 changes ([`CHANGELOG.md`](CHANGELOG.md))  
-**Documentation Version:** 1.4.0 (December 2026)  
+**Last Verified Revision:** `f0af8d1` plus the 1.4.2 changes ([`CHANGELOG.md`](CHANGELOG.md))  
+**Documentation Version:** 1.4.2 (December 2026)  
 
 ---
 
 ## 1. Project Identity & Purpose
 
-The **Real-Time Coordinator and Issue Management System** is a mission-critical platform designed for campus, municipal, and institutional field operations. It enables citizens and staff to report localized civic and infrastructure issues, automates round-robin coordinator dispatch, tracks personnel live via GPS coordinates on interactive maps, supports WebRTC encrypted voice/video communication, and enforces automated two-hour hierarchical manager escalations. Calls carry no sound yet and the live map is incomplete; [`CURRENT_STATE.md`](CURRENT_STATE.md) says what works today.
+The **Real-Time Coordinator and Issue Management System** is a mission-critical platform designed for campus, municipal, and institutional field operations. It enables citizens and staff to report localized civic and infrastructure issues, automates round-robin coordinator dispatch, tracks personnel live via GPS coordinates on interactive maps, supports WebRTC encrypted voice/video communication, and enforces automated two-hour hierarchical manager escalations. [`CURRENT_STATE.md`](CURRENT_STATE.md) says what works today and what has not been tested.
 
 ---
 
@@ -22,7 +22,7 @@ The **Real-Time Coordinator and Issue Management System** is a mission-critical 
 | **Authentication** | Supabase Auth | Issues the tokens; the API has Supabase check each one, then applies its own roles |
 | **Real-Time & WS** | Socket.io v4 (`@nestjs/websockets`, `@nestjs/platform-socket.io`) | Live issue sync, GPS tracking, WebRTC signaling |
 | **Background Engine** | NestJS Schedule (`@nestjs/schedule`) | Periodic 30-min SLA escalation cron |
-| **File Storage** | Local disk (`LocalStorageService`) | Content-checked uploads, served through signed links that expire |
+| **File Storage** | Local disk, or a private Supabase bucket on Render (`RoutingStorageService`) | Content-checked uploads, served through signed links that expire |
 | **Frontend Web** | Next.js 16 (App Router), React 19, Tailwind CSS v4 | Interactive SPA & dashboards |
 | **Mapping & GIS** | MapLibre GL v6, `react-map-gl` v8 | High-performance hardware-accelerated live map |
 | **Testing & Lint** | Vitest v4, Supertest v7, Oxlint v1.58, Prettier | Unit, HTTP and socket tests, type-aware linting |

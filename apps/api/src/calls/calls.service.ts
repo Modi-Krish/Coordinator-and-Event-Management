@@ -44,6 +44,15 @@ export class CallsService {
     private readonly authorizationService: AuthorizationService,
   ) {}
 
+  /** The people this user may call, for the contact list of the calls page. */
+  async getContacts(caller: AuthUser) {
+    return this.prisma.user.findMany({
+      where: this.authorizationService.getCallContactsFilter(caller),
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true, roles: true, designations: true },
+    });
+  }
+
   async initiateCall(caller: AuthUser, dto: InitiateCallDto) {
     if (dto.recipientId === caller.userId) {
       throw new BadRequestException('You cannot call yourself');

@@ -191,6 +191,30 @@ describe('AuthorizationService — issue visibility (single source of truth)', (
       ).resolves.toBe(true);
     });
 
+    it('the contact list holds exactly the people each user may call', async () => {
+      hierarchy = { 'sup-1': ['faculty-1'], 'faculty-1': ['intern-1', 'staff-1'], 'intern-1': ['coord-1', 'coord-2'] };
+      const everybody = [citizen, coordinator, plainStaff, intern, core, faculty, manager, supervisor, admin, u('coord-2', [Role.STAFF], ['COORDINATOR'])];
+      const manages = (managerId: string, subordinateId: string) => (hierarchy[managerId] ?? []).includes(subordinateId);
+      /** Evaluates the parts of a Prisma filter that the policy uses. */
+      const matches = (person: string, where: any): boolean =>
+        (!where.id || person !== where.id.not) &&
+        (!where.managerRelations || manages(person, where.managerRelations.some.subordinateUserId)) &&
+        (!where.subordinateRelations || manages(where.subordinateRelations.some.managerUserId, person)) &&
+        (!where.OR || where.OR.some((part: any) => matches(person, part)));
+
+      for (const caller of everybody) {
+        const filter = service.getCallContactsFilter(caller);
+        expect(filter.isActive).toBe(true);
+        for (const other of everybody) {
+          expect([caller.userId, other.userId, matches(other.userId, filter)]).toEqual([
+            caller.userId,
+            other.userId,
+            await service.canInitiateCall(caller, other.userId),
+          ]);
+        }
+      }
+    });
+
     it('signalling is refused between unrelated users', async () => {
       await expect(
         service.canSignal(coordinator, { id: 'citizen-1', roles: [Role.CITIZEN], designations: ['STUDENT'] }),

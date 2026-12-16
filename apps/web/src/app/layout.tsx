@@ -4,6 +4,7 @@ import { Sidebar } from "@/components/Sidebar";
 import { AuthProvider } from "@/components/AuthProvider";
 import { SocketProvider } from "@/components/SocketProvider";
 import { CallProvider } from "@/components/CallProvider";
+import { LocationSharingProvider } from "@/components/LocationSharingProvider";
 
 export const metadata: Metadata = {
   title: "Real-Time Coordinator",
@@ -28,14 +29,16 @@ export default function RootLayout({
         <div className="relative z-10 flex flex-col md:flex-row h-screen h-[100dvh] w-full overflow-hidden">
         <AuthProvider>
           <SocketProvider>
-            <CallProvider>
-              <div className="flex flex-col md:flex-row h-full w-full overflow-hidden min-w-0">
-                <Sidebar />
-                <main className="flex-1 min-w-0 overflow-y-auto p-3.5 sm:p-5 md:p-8">
-                  {children}
-                </main>
-              </div>
-            </CallProvider>
+            <LocationSharingProvider>
+              <CallProvider>
+                <div className="flex flex-col md:flex-row h-full w-full overflow-hidden min-w-0">
+                  <Sidebar />
+                  <main className="flex-1 min-w-0 overflow-y-auto p-3.5 sm:p-5 md:p-8">
+                    {children}
+                  </main>
+                </div>
+              </CallProvider>
+            </LocationSharingProvider>
           </SocketProvider>
         </AuthProvider>
         </div>

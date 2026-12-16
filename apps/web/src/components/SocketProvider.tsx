@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { API_URL, AUTH_REFRESHED_EVENT, refreshSessionToken } from '@/lib/api';
+import { API_URL, AUTH_REFRESHED_EVENT, endSession, refreshSession } from '@/lib/api';
 
 interface SocketContextType {
   socket: Socket | null;
@@ -13,8 +13,10 @@ const SocketContext = createContext<SocketContextType>({ socket: null, isConnect
 
 export const useSocket = () => useContext(SocketContext);
 
-/** How long to wait before retrying when the API reports its auth provider is down. */
-const RETRY_WHEN_UNAVAILABLE_MS = 5000;
+/** Wait before trying again when the API or its auth provider has a hiccup. */
+const RETRY_WHEN_UNAVAILABLE_MS = 5_000;
+/** Wait when even a freshly renewed token is refused, so this never becomes a tight loop. */
+const RETRY_WHEN_REFUSED_AGAIN_MS = 30_000;
 
 export function SocketProvider({ children }: { children: React.ReactNode }) {
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -23,49 +25,75 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!localStorage.getItem('token')) return;
 
+    let disposed = false;
+    let tokenInUse: string | null = null;
+    let lastRenewalAt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
     // Browsers cannot attach an Authorization header to a WebSocket, so the
     // access token travels in the Socket.IO handshake `auth` payload (the API
     // verifies it once, when the connection is made). The function form re-reads
     // the token on every (re)connection attempt.
     const socketInstance = io(API_URL, {
-      auth: (cb) => cb({ token: localStorage.getItem('token') }),
+      auth: (cb) => {
+        tokenInUse = localStorage.getItem('token');
+        cb({ token: tokenInUse });
+      },
       transports: ['websocket', 'polling'],
     });
 
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    // `active` means connected or already (re)connecting: a second connect() then
+    // would open a duplicate connection.
+    const connect = () => {
+      if (!disposed && !socketInstance.active) socketInstance.connect();
+    };
+    const connectIn = (ms: number) => {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(connect, ms);
+    };
 
     socketInstance.on('connect', () => setIsConnected(true));
-    socketInstance.on('disconnect', () => setIsConnected(false));
+    socketInstance.on('disconnect', (reason) => {
+      setIsConnected(false);
+      // Socket.IO reconnects by itself, except when the server closed the connection.
+      if (reason === 'io server disconnect') connectIn(RETRY_WHEN_UNAVAILABLE_MS);
+    });
     socketInstance.on('connect_error', async (err) => {
       setIsConnected(false);
-      // Socket.IO does not retry a connection the server's middleware refused.
-      //  - "unavailable": the auth provider had a hiccup, so try again shortly.
-      //  - "unauthorized": try refreshing the session once before giving up.
+      // Nor does it retry a connection that the server refused:
+      //  - "unavailable": the auth provider had a hiccup.
+      //  - "unauthorized": the access token has expired.
       if (err.message === 'unavailable') {
-        retryTimer = setTimeout(() => socketInstance.connect(), RETRY_WHEN_UNAVAILABLE_MS);
+        connectIn(RETRY_WHEN_UNAVAILABLE_MS);
       } else if (err.message === 'unauthorized') {
-        const renewed = await refreshSessionToken();
-        if (renewed) {
-          socketInstance.connect();
+        if (Date.now() - lastRenewalAt < RETRY_WHEN_REFUSED_AGAIN_MS) {
+          connectIn(RETRY_WHEN_REFUSED_AGAIN_MS);
+          return;
+        }
+        const outcome = await refreshSession(tokenInUse);
+        if (disposed) return;
+        if (outcome === 'rejected') {
+          endSession();
+        } else if (outcome === 'renewed') {
+          lastRenewalAt = Date.now();
+          connect();
+        } else {
+          connectIn(RETRY_WHEN_UNAVAILABLE_MS);
         }
       }
     });
 
-    const handleTokenRefreshed = () => {
-      if (!socketInstance.connected) {
-        socketInstance.connect();
-      }
-    };
-    window.addEventListener(AUTH_REFRESHED_EVENT, handleTokenRefreshed);
+    window.addEventListener(AUTH_REFRESHED_EVENT, connect);
 
     // Published on the next tick: setting state synchronously inside an effect
     // forces a cascading render (react-hooks/set-state-in-effect).
     const publishTimer = setTimeout(() => setSocket(socketInstance), 0);
 
     return () => {
+      disposed = true;
       clearTimeout(publishTimer);
       clearTimeout(retryTimer);
-      window.removeEventListener(AUTH_REFRESHED_EVENT, handleTokenRefreshed);
+      window.removeEventListener(AUTH_REFRESHED_EVENT, connect);
       socketInstance.disconnect();
     };
   }, []);

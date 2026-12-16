@@ -1,7 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import * as path from 'node:path';
-import { getSupabaseStorageBucket } from '../common/env';
+import { getStorageDriver, getSupabaseStorageBucket } from '../common/env';
 import { SupabaseAdminService } from '../common/supabase-admin.service';
 import { IStorageService } from './storage.interface';
 
@@ -13,8 +13,24 @@ const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
  * AttachmentUrlService continues signing short-lived links synchronously.
  */
 @Injectable()
-export class SupabaseStorageService implements IStorageService {
+export class SupabaseStorageService implements IStorageService, OnApplicationBootstrap {
+  private readonly logger = new Logger(SupabaseStorageService.name);
+
   constructor(private readonly supabase: SupabaseAdminService) {}
+
+  /**
+   * Says in the start-up log whether attachments can be stored, rather than at the
+   * first failed upload. Never blocks or fails the start: everything else works
+   * without it, and every upload checks again.
+   */
+  onApplicationBootstrap(): void {
+    if (getStorageDriver() !== 'supabase') return;
+    const bucket = getSupabaseStorageBucket();
+    this.supabase.ensurePrivateBucket(bucket).then(
+      () => this.logger.log(`Attachments are stored in the private Supabase bucket "${bucket}"`),
+      () => this.logger.error(`Attachment storage is not available (bucket "${bucket}"); uploads will fail`),
+    );
+  }
 
   async uploadFile(file: Express.Multer.File, subPath: string): Promise<string> {
     const segments = subPath.split('/');

@@ -19,6 +19,7 @@ function fakeClient() {
       refreshSession: vi.fn(),
       admin: { createUser: vi.fn(), deleteUser: vi.fn() },
     },
+    storage: { getBucket: vi.fn(), createBucket: vi.fn(), from: vi.fn() },
   };
 }
 
@@ -93,6 +94,62 @@ describe('SupabaseAdminService', () => {
 
       client.auth.getUser.mockRejectedValue(new Error('ECONNRESET'));
       await expect(service.verifyAccessToken('t')).rejects.toThrow(ServiceUnavailableException);
+    });
+  });
+
+  describe("Supabase's own rate limit (429)", () => {
+    // Every user reaches Supabase from this server's one address, so the limit is
+    // shared. Answering 401 would sign everybody out for it.
+    const limited = { name: 'AuthApiError', status: 429, code: 'over_request_rate_limit', message: 'Request rate limit reached' };
+
+    it('is "try again later" when checking a token, renewing a session and signing in', async () => {
+      client.auth.getUser.mockResolvedValue({ data: { user: null }, error: limited });
+      client.auth.refreshSession.mockResolvedValue({ data: { user: null, session: null }, error: limited });
+      client.auth.signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: limited });
+
+      await expect(service.verifyAccessToken('t')).rejects.toThrow(ServiceUnavailableException);
+      await expect(service.refreshSession('r')).rejects.toThrow(ServiceUnavailableException);
+      await expect(service.signInWithPassword('a@b.co', 'pw')).rejects.toThrow(ServiceUnavailableException);
+    });
+  });
+
+  describe('ensurePrivateBucket', () => {
+    const missing = { data: null, error: { name: 'StorageApiError', message: 'Bucket not found' } };
+
+    it('creates a missing bucket as private, and checks only once', async () => {
+      client.storage.getBucket.mockResolvedValue(missing);
+      client.storage.createBucket.mockResolvedValue({ data: { name: 'b' }, error: null });
+
+      await service.ensurePrivateBucket('b');
+      await service.ensurePrivateBucket('b');
+      expect(client.storage.createBucket).toHaveBeenCalledExactlyOnceWith('b', { public: false });
+      expect(client.storage.getBucket).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts an existing private bucket without touching it', async () => {
+      client.storage.getBucket.mockResolvedValue({ data: { id: 'b', public: false }, error: null });
+      await service.ensurePrivateBucket('b');
+      expect(client.storage.createBucket).not.toHaveBeenCalled();
+    });
+
+    it('refuses a public bucket: anyone could open the attachments', async () => {
+      client.storage.getBucket.mockResolvedValue({ data: { id: 'b', public: true }, error: null });
+      await expect(service.ensurePrivateBucket('b')).rejects.toThrow(ServiceUnavailableException);
+    });
+
+    it('is fine when somebody else created it at the same moment', async () => {
+      client.storage.getBucket.mockResolvedValue(missing);
+      client.storage.createBucket.mockResolvedValue({ data: null, error: { message: 'The resource already exists' } });
+      await expect(service.ensurePrivateBucket('b')).resolves.toBeUndefined();
+    });
+
+    it('answers 503, and tries again next time, when Supabase cannot be reached', async () => {
+      client.storage.getBucket.mockResolvedValue({ data: null, error: { message: 'fetch failed' } });
+      client.storage.createBucket.mockResolvedValue({ data: null, error: { message: 'fetch failed' } });
+      await expect(service.ensurePrivateBucket('b')).rejects.toThrow(ServiceUnavailableException);
+
+      client.storage.getBucket.mockResolvedValue({ data: { id: 'b', public: false }, error: null });
+      await expect(service.ensurePrivateBucket('b')).resolves.toBeUndefined();
     });
   });
 

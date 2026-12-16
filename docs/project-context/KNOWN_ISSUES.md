@@ -1,6 +1,6 @@
 # Known Issues & Technical Debt
 
-Confirmed bugs, limitations and technical debt, each with evidence. Last reviewed against the code: **2026-12-15**.
+Confirmed bugs, limitations and technical debt, each with evidence. Last reviewed against the code: **2026-12-16**.
 
 Issue IDs are permanent: resolved items move to section 4 and their IDs are never reused.
 
@@ -30,9 +30,9 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 
 ### `ISSUE-04`: No TURN Relay for WebRTC
 - **Severity:** Medium.
-- **Evidence:** [`CallProvider.tsx`](../../apps/web/src/components/CallProvider.tsx) configures public STUN servers only.
-- **Impact:** calls fail behind symmetric NATs and restrictive firewalls (common on mobile networks).
-- **Remedy:** add a managed TURN server. Fix `ISSUE-20` first; until then no call connects reliably anyway.
+- **Evidence:** [`webrtc.ts`](../../apps/web/src/lib/webrtc.ts) uses public STUN servers unless a TURN relay is configured, and none is.
+- **Impact:** calls between two strict networks (common on mobile data and behind company firewalls) ring but do not connect. The call window then says so.
+- **Remedy:** open an account with a TURN provider, set `NEXT_PUBLIC_TURN_URL`, `NEXT_PUBLIC_TURN_USERNAME` and `NEXT_PUBLIC_TURN_CREDENTIAL` where the web app is built, and build it again. Anybody who opens the site can read these values, so use an account with a usage limit. Short-lived credentials issued by the API would be safer.
 
 ### `ISSUE-06`: No Migrations, Almost No Indexes, No `onDelete` Policy
 - **Severity:** High.
@@ -49,7 +49,7 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 ### `ISSUE-09`: Open Sockets Keep Their Original Permissions
 - **Severity:** Medium.
 - **Evidence:** [`RealtimeGateway`](../../apps/api/src/realtime/realtime.gateway.ts) authenticates and joins rooms once, at connection time.
-- **Impact:** deactivating a user, changing roles or changing the hierarchy takes effect on the next HTTP request, but an already-open socket keeps receiving events until it reconnects.
+- **Impact:** deactivating a user, changing roles or changing the hierarchy takes effect on the next HTTP request, but an already-open socket keeps receiving events, including live positions, until it reconnects. The other way round, a manager sees a newly added person move only after reconnecting.
 - **Remedy:** disconnect the user's sockets (`server.in('user:<id>').disconnectSockets()`) when any of these change.
 
 ### `ISSUE-10`: Account Management Is Partially Incomplete
@@ -83,27 +83,17 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 
 ## 3. Open Issues — Web App
 
-### `ISSUE-24`: Status Menus Offer Changes the API Refuses
-- **Severity:** Low.
-- **Evidence:** the menus on the Issues and Tasks pages and in [`IssueDetailModal.tsx`](../../apps/web/src/components/IssueDetailModal.tsx) list fixed options rather than the legal next steps (`BR-ISSUE-02`). The refusal and its reason are shown, but the option should not be offered. The Issues page also shows "Assigned" for statuses that are missing from its menu.
-
 ### `ISSUE-25`: Report Page
 - **Severity:** Medium.
 - **Evidence:** [`report/page.tsx`](../../apps/web/src/app/report/page.tsx) requires GPS with no manual alternative (blocking desktop users and anyone who denies permission), keeps the old location for "Report Another Issue", and always says the issue was assigned even when no coordinator is available.
 
 ### `ISSUE-28`: Misleading or Dead UI
 - **Severity:** Low.
-- **Evidence:** static "Connected to Signal Server / ICE Nodes Active" lines on the Calls page; buttons without handlers (Filter, Roles, Chat, ⋮); placeholder pricing on `/landing`, which signed-out visitors cannot reach because the sign-in screen wraps every route; "ledger"/"node" wording in a civic-issue tracker.
+- **Evidence:** buttons without handlers (Filter, Roles, Chat, ⋮); placeholder pricing on `/landing`, which signed-out visitors cannot reach because the sign-in screen wraps every route; "ledger"/"node" wording in a civic-issue tracker.
 
 ### `ISSUE-29`: Accessibility
 - **Severity:** Medium.
 - **Evidence:** 94 `onClick` handlers, several on non-focusable elements; no element uses `role="dialog"`, and modals do not trap focus; 9–10 px low-contrast text.
-
-### `ISSUE-31`: Lists Are Not Refreshed After a Reconnect
-- **Severity:** Medium.
-- **Evidence:** the Dashboard, Issues, Tasks and Live Map pages load their data once, when they open, and then rely on socket events. Events sent while the connection was down are not repeated.
-- **Impact:** after a network drop or an API restart the page shows old data although the indicator says "ONLINE", until it is refreshed.
-- **Remedy:** reload the list when `isConnected` turns true again.
 
 ### `ISSUE-30`: Unused Dependencies, Two Lockfiles, No CI
 - **Severity:** Low.
@@ -119,13 +109,15 @@ Issue IDs are permanent: resolved items move to section 4 and their IDs are neve
 | `ISSUE-02` | `prisma/seed.ts` incompatible with the schema | 2026-12-15 — replaced, together with `quick-seed.js` and `custom-seed.js`, by the guarded `prisma/dev-seed.js`. **Accounts they created may still exist: `OPS-02`.** |
 | `ISSUE-03` | Unused catch parameter in `realtime.gateway.ts` | 2026-12-15 — lint is clean (0 warnings) |
 | `ISSUE-27` | Task deadlines were stored shifted by the user's time-zone difference (the form sent a local time without a zone, and the server read it as its own) | 2026-12-15 — the form sends the exact moment. Tasks created earlier keep their shifted deadline. |
-| `ISSUE-05` | Attachments lived only on local disk and were lost on Render free-plan restarts | 2026-12-15 — added `SupabaseStorageService` and `RoutingStorageService` (auto-selected when `RENDER=true` without `UPLOAD_DIR`, or via `STORAGE_DRIVER=supabase` / `SUPABASE_STORAGE_BUCKET`). |
-| `ISSUE-08` | Users were signed out after ~1 hour (no refresh token) | 2026-12-15 — `/auth/login` and `/auth/register` return `refresh_token`/`expires_in`, added `POST /auth/refresh`, and web client renews tokens proactively and on `401`/socket `unauthorized`. |
-| `ISSUE-20` | Calls rang with no sound or picture and second calls hijacked active calls | 2026-12-15 — fixed stale `targetId` closure, queued early ICE candidates, unhid video elements, kept audio elements rendered, and auto-rejected second incoming calls while busy. |
-| `ISSUE-21` | Live Map started empty (`/users/team-locations` 404, missing coordinates, wrong sharing event key, plain CSS box) | 2026-12-15 — `GET /users/locations` now returns latest coordinates when sharing is on, fixed route/event field names, and replaced the CSS box with MapLibre GL + layer filters. |
-| `ISSUE-22` | Location sharing control fell out of step across reloads and mounted instances | 2026-12-15 — resumes GPS `watchPosition` on mount when enabled and syncs instances via window events. |
+| `ISSUE-05` | Attachments lived only on local disk and were lost on Render free-plan restarts | 2026-12-15 — on Render they go to a private Supabase bucket. 2026-12-16 — the bucket is prepared at startup and a public one is refused. Photos lost before that cannot be recovered. |
+| `ISSUE-08` | Users were signed out after about an hour | 2026-12-15 — `POST /auth/refresh` and automatic renewal. 2026-12-16 — outages and a second tab no longer sign the user out. |
+| `ISSUE-20` | Calls rang without sound or picture, and a second call took over the first | 2026-12-15 — first repair. 2026-12-16 — call logic rewritten around one call with its own id; sound no longer waits for the first picture. Two strict networks still need `ISSUE-04`. |
+| `ISSUE-21` | Live Map started empty and was not a map | 2026-12-15 — real map, and `GET /users/locations` returns coordinates. 2026-12-16 — supervisors and managers receive live movement as well, not only the positions at page load. |
+| `ISSUE-22` | Location sharing control fell out of step across reloads and mounted instances | 2026-12-16 — one `LocationSharingProvider` for the whole app; the controls only display its state. |
 | `ISSUE-23` | Team page could not add users (`role` vs `roles[]`), mislabelled badges, and crashed on search | 2026-12-15 — fixed `roles[]`/`designations[]` mapping, enabled user creation for `ADMIN`/`SUPERVISOR`, added role/designation selectors, and displayed the one-time `temporaryPassword`. |
-| `ISSUE-26` | Dashboard KPIs and operator online statuses were wrong | 2026-12-15 — aligned `GET /issues/stats/dashboard` open/completed/critical counts, wired dashboard KPIs to API stats, merged `/users/locations`, and removed hardcoded `"online"` / `"0"` values. |
+| `ISSUE-26` | Dashboard figures and online indicators were wrong | 2026-12-15 — figures come from `GET /issues/stats/dashboard`. 2026-12-16 — unassigned and overdue count open work only, citizens are no longer counted as team. |
+| `ISSUE-24` | Status menus on Issues, Tasks, and `IssueDetailModal` offered invalid/same-state transitions (e.g. `Issue is already ACCEPTED`) | 2026-12-15 — added `apps/web/src/lib/issueWorkflow.ts` mirroring `BR-ISSUE-02` / `BR-ISSUE-04` so menus show only valid next steps and guard against no-op transitions. |
+| `ISSUE-31` | Lists did not reload after a WebSocket reconnect | 2026-12-15 — Dashboard, Issues, Tasks, and Live Map pages now reload data when `isConnected` becomes true. |
 
 The security and correctness problems found by the December 2026 audit and fixed the same day are listed in [`CHANGELOG.md`](CHANGELOG.md) under 1.4.0.
 

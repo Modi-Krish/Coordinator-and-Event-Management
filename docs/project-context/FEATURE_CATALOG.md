@@ -48,7 +48,7 @@ This document indexes all major features implemented in the repository, linking 
   - `ACCEPTED`, `IN_PROGRESS`, `RESOLVED`: the assignee or a supervisor/admin. The reporter can only reopen a resolved issue.
   - **`VERIFIED`, `CLOSED` and `REJECTED`:** restricted to `SUPERVISOR` or `ADMIN`.
   - The full table is `BR-ISSUE-02`.
-- **Frontend Entry Points:** Status menus on `/issues` and `/tasks`, and the buttons in the detail window. They can offer a step the API refuses (`ISSUE-24`).
+- **Frontend Entry Points:** Status menus on `/issues` and `/tasks`, and the buttons in the detail window. They offer only the steps allowed by `BR-ISSUE-02`.
 - **Backend Endpoint:** `PATCH /issues/:id/status` handled by [`IssuesController.updateStatus`](../../apps/api/src/issues/issues.controller.ts).
 - **Database Entities:** `Issue`, `IssueStatusHistory`.
 - **State Progression:** the usual path is `REPORTED -> ASSIGNED -> ACCEPTED -> IN_PROGRESS -> RESOLVED -> VERIFIED -> CLOSED`. [`WORKFLOWS.md`](WORKFLOWS.md) shows the other steps.
@@ -65,11 +65,12 @@ This document indexes all major features implemented in the repository, linking 
 ## 4. Feature: Live GIS Map & Personnel Tracking (`FEAT-04`)
 
 - **Purpose:** Displays live incident markers and real-time field staff GPS locations.
-- **Allowed Roles:** Everyone sees the markers of the issues they may see. Live staff positions go only to the person's direct managers and to admins (`BR-COMMS-01`).
+- **Allowed Roles:** Everyone sees the markers of the issues they may see. Live staff positions go only to the person's direct managers, supervisors, admins and the `MANAGER` designation (`BR-COMMS-01`).
 - **Frontend Entry Points:**
   - `/` (Dashboard map)
-  - `/map` (Positions in a plain box; does not draw a map or show staff yet, `ISSUE-21`)
-- **Map Engine (dashboard):** MapLibre GL v6 with `react-map-gl`, utilizing a local web worker at `/maplibre-worker.mjs` to avoid cross-origin restrictions.
+  - `/map` (Full-page map with layer filters)
+  - The "share my location" control in the sidebar and on `/map`
+- **Map Engine:** MapLibre GL v6 with `react-map-gl`, utilizing a local web worker at `/maplibre-worker.mjs` to avoid cross-origin restrictions. The worker is copied from the installed package before every `dev` and `build`.
 - **WebSocket Events:**
   - Client sends `location:update` `{ lat, lng, accuracy }`.
   - Handled by [`RealtimeGateway.handleLocationUpdate`](../../apps/api/src/realtime/realtime.gateway.ts).
@@ -94,18 +95,19 @@ This document indexes all major features implemented in the repository, linking 
 ## 6. Feature: WebRTC Voice & Video Communications (`FEAT-06`)
 
 - **Purpose:** Encrypted peer-to-peer audio and video calls between coordinators, field workers, and managers.
-- **Current State:** Calls ring and can be accepted, declined and ended, but carry no sound or picture yet (`ISSUE-20`).
+- **Current State:** Working. Calls between two strict networks need a TURN relay (`ISSUE-04`).
 - **Who May Call Whom:** `BR-COMMS-02`.
 - **Frontend Entry Points:**
   - `/calls` ([`apps/web/src/app/calls/page.tsx`](../../apps/web/src/app/calls/page.tsx))
   - Call action buttons in the `/team` directory.
 - **Components:** [`CallProvider.tsx`](../../apps/web/src/components/CallProvider.tsx).
 - **Backend Endpoints & Handlers:**
+  - `GET /calls/contacts`: The people the user may call; fills the contact list on `/calls`.
   - `POST /calls/initiate`: Creates a call record and notifies target over WS.
   - `PATCH /calls/:id/status`: Updates call status (`ACCEPTED`, `REJECTED`, `ENDED`, `MISSED`).
   - `GET /calls`: Retrieves call history.
-  - The web app does not use these three endpoints yet; it only uses the socket events.
-  - WebSocket Events: `call:signal` (SDP/ICE candidate relay), `call:accept`, `call:reject`.
+  - The web app does not use the last three endpoints yet, so there is no call history; calls themselves use the socket events.
+  - WebSocket Events: `call:signal` (SDP/ICE candidate relay), `call:accept`, `call:reject`, `call:handled`.
 - **Database Entities:** `Call` (initiatedById, recipientId, callType, status, startedAt, endedAt, durationSeconds).
 
 ---
@@ -121,7 +123,7 @@ This document indexes all major features implemented in the repository, linking 
 - **Database Entities:** `User`, `Department`, `UserRelationship`.
 - **Permission Rules:**
   - `ADMIN`, `SUPERVISOR` and the `MANAGER` designation see all team members. Everyone else sees only their direct subordinates.
-  - Only `SUPERVISOR` and `ADMIN` can create users. The form on the Team page cannot be reached at the moment (`ISSUE-23`).
+  - Only `SUPERVISOR` and `ADMIN` can create users. The Team page shows the one-time password once.
   - `ADMIN` can specify `reportingManagerId` when provisioning users to attach subordinates to other managers.
 
 ---
@@ -142,4 +144,4 @@ This document indexes all major features implemented in the repository, linking 
   - **Field Resolution Proof Upload:** Field coordinators and authorized personnel can upload photo proof of resolution via `POST /issues/:id/attachments` directly from the detail modal.
   - **Quick Status Transitions:** Quick action buttons (Accept, Start Work, Mark Resolved for coordinators; Verify, Close, Escalate, Reject for supervisors).
   - **Audit History Trail:** Chronological timeline showing state transitions, actor names, designations, and remarks.
-  - **Integrated WebRTC Link:** One-click call to the assigned coordinator or reporter (no sound yet, `ISSUE-20`).
+  - **Integrated WebRTC Link:** One-click call to the assigned coordinator or reporter, if the calling policy allows it.

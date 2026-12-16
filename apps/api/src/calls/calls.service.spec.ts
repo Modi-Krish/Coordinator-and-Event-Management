@@ -9,7 +9,10 @@ function build() {
   const emit = vi.fn();
   const to = vi.fn(() => ({ emit }));
   const prisma: any = {
-    user: { findUnique: vi.fn().mockResolvedValue({ id: 'callee-1', isActive: true }) },
+    user: {
+      findUnique: vi.fn().mockResolvedValue({ id: 'callee-1', isActive: true }),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
     call: {
       create: vi.fn(async ({ data }: any) => ({
         id: 'call-1',
@@ -24,7 +27,10 @@ function build() {
     },
   };
   const realtime: any = { server: { to } };
-  const authorization: any = { canInitiateCall: vi.fn().mockResolvedValue(true) };
+  const authorization: any = {
+    canInitiateCall: vi.fn().mockResolvedValue(true),
+    getCallContactsFilter: vi.fn().mockReturnValue({ the: 'policy' }),
+  };
   return { service: new CallsService(prisma, realtime, authorization), prisma, to, emit, authorization };
 }
 
@@ -156,6 +162,15 @@ describe('CallsService', () => {
       await expect(h.service.updateCallStatus(callee, 'call-1', CallStatus.ACCEPTED)).rejects.toThrow(ConflictException);
       expect(h.prisma.call.updateMany.mock.calls[0][0].where).toEqual({ id: 'call-1', status: CallStatus.RINGING });
     });
+  });
+
+  it('contacts are exactly the people the calling policy allows, without e-mail addresses', async () => {
+    await h.service.getContacts(caller);
+
+    expect(h.authorization.getCallContactsFilter).toHaveBeenCalledWith(caller);
+    const args = h.prisma.user.findMany.mock.calls[0][0];
+    expect(args.where).toEqual({ the: 'policy' });
+    expect(args.select).toEqual({ id: true, name: true, roles: true, designations: true });
   });
 
   it('history is bounded and limited to calls the user took part in', async () => {

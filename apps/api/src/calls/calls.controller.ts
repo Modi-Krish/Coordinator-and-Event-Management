@@ -27,6 +27,11 @@ export class CallsController {
     return this.callsService.updateCallStatus(user, id, dto.status);
   }
 
+  @Get('contacts')
+  getContacts(@CurrentUser() user: AuthUser) {
+    return this.callsService.getContacts(user);
+  }
+
   @Get()
   getCallHistory(@CurrentUser() user: AuthUser) {
     return this.callsService.getCallHistory(user.userId);

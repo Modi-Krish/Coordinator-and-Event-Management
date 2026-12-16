@@ -103,6 +103,7 @@ An *issue payload* is the Prisma issue with `reportedBy` / `assignedTo` (`{ id, 
 #### `GET /issues/stats/dashboard`
 - **Purpose:** counters computed under the same visibility rule.
 - **Response `200`:** `{ "issues": { total, open, inProgress, resolved, escalated, critical, unassigned }, "tasks": { total, pending, inProgress, completed, overdue } }`.
+- **Definitions:** *open* = `REPORTED`, `RECEIVED`, `ASSIGNED`, `ACCEPTED`, `IN_PROGRESS`, `ESCALATED`. *inProgress* = `ACCEPTED`, `IN_PROGRESS`. *resolved*/*completed* = `RESOLVED`, `VERIFIED`, `CLOSED`. *pending* = `REPORTED`, `RECEIVED`, `ASSIGNED`. *critical*, *unassigned* and *overdue* (deadline passed) count open items only.
 
 #### `GET /issues/:id` · `GET /issues/:id/history`
 - Issue detail with timeline / the raw status history (`[{ oldStatus, newStatus, remarks, changedBy, previousAssigneeId, newAssigneeId, assignmentMethod, createdAt }]`, oldest first). `404` when not visible.
@@ -163,7 +164,7 @@ An *issue payload* is the Prisma issue with `reportedBy` / `assignedTo` (`{ id, 
 - Until December 2026 this returned whole user rows, including the legacy `passwordHash`, and the second level repeated each person instead of listing their reports.
 
 #### `GET /users/locations`
-- **Purpose:** location status and latest coordinates (when `locationSharingEnabled` is `true`) of the users the caller may see (same scope as `/users/team`): `[{ userId, name, designations, status, locationSharingEnabled, lastLocationAt, locationStatus, lat, lng, accuracy }]` where `locationStatus` is `LIVE` (≤ 5 min), `STALE`, `SHARING_DISABLED` or `UNAVAILABLE`, and `lat`/`lng`/`accuracy` are `null` when sharing is disabled or no history exists.
+- **Purpose:** location status and latest coordinates (when `locationSharingEnabled` is `true`) of the users the caller may see (same scope as `/users/team`): `[{ userId, name, designations, status, locationSharingEnabled, lastLocationAt, locationAgeMs, locationStatus, lat, lng, accuracy }]` where `locationAgeMs` is the age of the position by the server's clock, and `locationStatus` is `LIVE` (≤ 5 min), `STALE`, `SHARING_DISABLED` or `UNAVAILABLE`, and `lat`/`lng`/`accuracy` are `null` when sharing is disabled or no history exists.
 
 #### `GET /users/:id/location`
 - **Purpose:** last known position. `403` unless `canViewUserLocation`; `404` for an unknown user (it used to answer `200 SHARING_DISABLED`).
@@ -181,6 +182,9 @@ An *issue payload* is the Prisma issue with `reportedBy` / `assignedTo` (`{ id, 
 ## 6. Calls (`/calls`)
 
 Bearer token required; no role gate (the calling policy applies, `BR-COMMS-02`).
+
+#### `GET /calls/contacts`
+- The active people the caller may call, by name: `[{ id, name, roles, designations }]`. Same policy as `POST /calls/initiate`.
 
 #### `POST /calls/initiate`
 - **Body:** `{ "recipientId": UUID, "callType": "AUDIO" | "VIDEO" }` (case-insensitive). **Rate limit:** 10/min.
@@ -216,7 +220,7 @@ Connect to the API origin (`ws://<API_URL>`; transports `websocket`, `polling`).
 - A refused handshake fails with `connect_error` whose `message` is `unauthorized` (missing/invalid token, unknown or deactivated user — do **not** retry) or `unavailable` (identity provider down — retry later).
 
 ### 8.2 Rooms (joined automatically after authentication)
-`user:<id>` · `role:<ROLE>` for each role · `designation:<NAME>` for each designation · `all_locations` (admins) · `managers_of:<subordinateId>` for every direct report (users who can manage others only).
+`user:<id>` · `role:<ROLE>` for each role · `designation:<NAME>` for each designation · `all_locations` (supervisors, admins and the `MANAGER` designation) · `managers_of:<subordinateId>` for every direct report (users who can manage others only).
 
 ### 8.3 Inbound events (client → server)
 Every handler validates its payload and replies with an acknowledgement `{ status }`.
@@ -225,8 +229,8 @@ Every handler validates its payload and replies with an acknowledgement `{ statu
 | :--- | :--- | :--- |
 | `location:update` | `{ lat (−90…90), lng (−180…180), accuracy? (0…100000) }` | `ok` · `invalid` · `throttled` (more than one per 2 s) · `sharing_disabled`. Persists `lastLocationAt` + a `LocationHistory` row at most every 15 s per user; relays to `managers_of:<you>` + `all_locations`. The sender id always comes from the socket. |
 | `location:sharing_changed` | `{ enabled: boolean }` | `ok` (+ `locationSharingEnabled`) · `invalid`. No-op when it already matches the cached state; otherwise updates the flag and notifies managers/admins. |
-| `call:signal` | `{ targetUserId: UUID, signal: { type: 'offer'\|'answer'\|'candidate', … } (≤ 20 KB), isVideo?: boolean }` | `ok` · `invalid` · `rate_limited` (60 per 5 s) · `forbidden` (calling policy). Relays to `user:<targetUserId>`. |
-| `call:accept` / `call:reject` | `{ callerId: UUID }` | same acks; relays `call:accepted` / `call:rejected` to `user:<callerId>`. |
+| `call:signal` | `{ targetUserId: UUID, callId?: UUID, signal: { type: 'offer'\|'answer'\|'candidate', … } (≤ 20 KB), isVideo?: boolean }` | `ok` · `invalid` · `rate_limited` (60 per 5 s) · `forbidden` (calling policy) · `unavailable` (the other person has no open connection). Relays to `user:<targetUserId>` in the order received. |
+| `call:accept` / `call:reject` | `{ callerId: UUID, callId?: UUID, reason? }` (`reason`, for `call:reject`: `busy`, `declined`, `ended`, `no-answer` or `failed`) | `ok` · `invalid` · `rate_limited` · `forbidden`; relays `call:accepted` / `call:rejected` to `user:<callerId>` and `call:handled` to the sender's own other connections. `call:reject` also ends a running call. |
 
 ### 8.4 Outbound events (server → client)
 | Event | Audience | Payload |
@@ -237,5 +241,6 @@ Every handler validates its payload and replies with an acknowledgement `{ statu
 | `location:sharing_changed` | same | `{ userId, locationSharingEnabled, timestamp }` |
 | `notification:new` | `user:<recipientId>` | `Notification` row |
 | `call:incoming` | `user:<recipientId>` | `{ callId, callType, caller: { id, name } }` |
-| `call:signal` | `user:<targetUserId>` | `{ fromUserId, callerName (server-derived), isVideo?, signal }` |
-| `call:accepted` / `call:rejected` | `user:<callerId>` | `{ responderId }` |
+| `call:signal` | `user:<targetUserId>` | `{ fromUserId, callId?, callerName (server-derived), isVideo?, signal }` |
+| `call:accepted` / `call:rejected` | `user:<callerId>` | `{ responderId, callId?, reason? }` |
+| `call:handled` | the sender's own other connections | `{ peerId, callId? }`: answered or ended in another tab, stop ringing |

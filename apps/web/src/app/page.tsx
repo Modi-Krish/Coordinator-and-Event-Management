@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Users as UsersIcon,
   CheckCircle,
@@ -13,11 +13,12 @@ import { fetchAPI } from "@/lib/api";
 import { upsertIssue } from "@/lib/issueList";
 import { useSocket } from "@/components/SocketProvider";
 import { useCall } from "@/components/CallProvider";
-import Map, { Marker } from "react-map-gl/maplibre";
+import Map, { Marker, type MapRef } from "react-map-gl/maplibre";
 import 'maplibre-gl/dist/maplibre-gl.css';
 import * as maplibregl from 'maplibre-gl';
 import Link from 'next/link';
 import { useCurrentUser, canAssignTasks } from '@/lib/useCurrentUser';
+import { useStaffLocations } from '@/lib/useStaffLocations';
 import { IssueDetailModal } from '@/components/IssueDetailModal';
 
 if (typeof window !== 'undefined') {
@@ -56,6 +57,8 @@ function formatAvgResolution(issues: any[]): string {
   return hours < 24 ? `${hours.toFixed(1)}h` : `${(hours / 24).toFixed(1)}d`;
 }
 
+const isTeamMember = (u: any) => u.isActive !== false && (u.roles ?? []).some((r: string) => r !== 'CITIZEN');
+
 const CLOSED_STATUSES = new Set(['RESOLVED', 'VERIFIED', 'CLOSED', 'REJECTED']);
 
 export default function Dashboard() {
@@ -63,10 +66,13 @@ export default function Dashboard() {
   const userCanAssign = canAssignTasks(currentUser);
   const { initiateCall } = useCall();
   const [issues, setIssues] = useState<any[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
+  const [team, setTeam] = useState<any[]>([]);
+  const locations = useStaffLocations();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
+  const mapRef = useRef<MapRef | null>(null);
+  const hasCenteredRef = useRef(false);
 
   const refreshStats = useCallback(async () => {
     try {
@@ -77,31 +83,15 @@ export default function Dashboard() {
 
   const loadData = useCallback(async () => {
     try {
-      const [issuesData, usersData, locationsData, statsData] = await Promise.all([
+      const [issuesData, usersData, statsData] = await Promise.all([
         fetchAPI('/issues'),
         fetchAPI('/users/team').catch(() => []),
-        fetchAPI('/users/locations').catch(() => []),
         fetchAPI('/issues/stats/dashboard').catch(() => null),
       ]);
 
-      const locationById: Record<string, any> = {};
-      for (const loc of Array.isArray(locationsData) ? locationsData : []) {
-        locationById[loc.userId] = loc;
-      }
-
-      const mergedUsers = (Array.isArray(usersData) ? usersData : []).map((u: any) => {
-        const loc = locationById[u.id];
-        return {
-          ...u,
-          lat: loc?.lat ?? u.lat ?? null,
-          lng: loc?.lng ?? u.lng ?? null,
-          locationStatus: loc?.locationStatus ?? (u.locationSharingEnabled ? 'UNAVAILABLE' : 'SHARING_DISABLED'),
-          locationSharingEnabled: loc?.locationSharingEnabled ?? u.locationSharingEnabled ?? false,
-        };
-      });
-
       setIssues(Array.isArray(issuesData) ? issuesData : []);
-      setUsers(mergedUsers);
+      // The team: no deactivated accounts, and not the citizens who report issues.
+      setTeam((Array.isArray(usersData) ? usersData : []).filter(isTeamMember));
       if (statsData) setStats(statsData);
     } catch (err) {
       console.error("Failed to load dashboard data", err);
@@ -135,49 +125,14 @@ export default function Dashboard() {
       void refreshStats();
     };
 
-    const handleLocationUpdate = (data: any) => {
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === data.userId
-            ? {
-                ...u,
-                lat: data.lat,
-                lng: data.lng,
-                locationSharingEnabled: true,
-                locationStatus: 'LIVE',
-              }
-            : u,
-        ),
-      );
-    };
-
-    const handleSharingChanged = (data: any) => {
-      const enabled = Boolean(data.locationSharingEnabled ?? data.enabled);
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === data.userId
-            ? {
-                ...u,
-                locationSharingEnabled: enabled,
-                locationStatus: enabled ? (u.lat != null ? 'LIVE' : 'UNAVAILABLE') : 'SHARING_DISABLED',
-              }
-            : u,
-        ),
-      );
-    };
-
     socket.on('issue:new', handleIssueChanged);
     socket.on('issue:updated', handleIssueChanged);
     socket.on('issue:deleted', handleIssueDeleted);
-    socket.on('location:update', handleLocationUpdate);
-    socket.on('location:sharing_changed', handleSharingChanged);
 
     return () => {
       socket.off('issue:new', handleIssueChanged);
       socket.off('issue:updated', handleIssueChanged);
       socket.off('issue:deleted', handleIssueDeleted);
-      socket.off('location:update', handleLocationUpdate);
-      socket.off('location:sharing_changed', handleSharingChanged);
     };
   }, [socket, isConnected, refreshStats]);
 
@@ -196,6 +151,16 @@ export default function Dashboard() {
     ?? issues.filter((i) => i.type !== 'TASK' && (i.status === 'RESOLVED' || i.status === 'VERIFIED' || i.status === 'CLOSED')).length;
   const avgResolution = useMemo(() => formatAvgResolution(issues), [issues]);
 
+  const users = useMemo(() => {
+    const byId: Record<string, (typeof locations)[number]> = {};
+    for (const l of locations) byId[l.userId] = l;
+    return team.map((u) => ({
+      ...u,
+      lat: byId[u.id]?.lat ?? null,
+      lng: byId[u.id]?.lng ?? null,
+      locationStatus: byId[u.id]?.locationStatus ?? 'UNAVAILABLE',
+    }));
+  }, [team, locations]);
   const liveStaffCount = users.filter((u) => u.locationStatus === 'LIVE').length;
   const recentEscalations = useMemo(
     () =>
@@ -207,7 +172,7 @@ export default function Dashboard() {
 
   // Dashboard map logic
   const activeUserPoints = users.filter(
-    (u) => u.lat != null && u.lng != null && u.locationSharingEnabled && u.locationStatus !== 'SHARING_DISABLED',
+    (u) => u.lat !== null && u.lng !== null,
   );
   const activeIssuePoints = openIssuesList.filter((i) => i.locationLat != null && i.locationLng != null);
   const totalLocatedPoints = activeUserPoints.length + activeIssuePoints.length;
@@ -223,7 +188,14 @@ export default function Dashboard() {
 
   const defaultLat = allLats.length > 0 ? allLats.reduce((a, b) => a + b, 0) / allLats.length : 20;
   const defaultLng = allLngs.length > 0 ? allLngs.reduce((a, b) => a + b, 0) / allLngs.length : 0;
-  const defaultZoom = totalLocatedPoints > 0 ? 12 : 1.5;
+  const defaultZoom = totalLocatedPoints > 0 ? 13 : 1.5;
+
+  useEffect(() => {
+    if (totalLocatedPoints > 0 && !hasCenteredRef.current && mapRef.current) {
+      hasCenteredRef.current = true;
+      mapRef.current.jumpTo({ center: [defaultLng, defaultLat], zoom: 13 });
+    }
+  }, [totalLocatedPoints, defaultLat, defaultLng]);
 
   if (isLoading) {
     return <div className="p-8 text-white/50">Loading dashboard data...</div>;
@@ -255,7 +227,7 @@ export default function Dashboard() {
         <StatCard
           title="Active Team"
           value={users.length.toString()}
-          subtitle="Registered members"
+          subtitle="Staff you can see"
           icon={<UsersIcon className="text-[#F7931A]" size={22} />}
           trend={`${liveStaffCount} live`}
         />
@@ -298,11 +270,17 @@ export default function Dashboard() {
           </div>
           <div className="flex-1 relative overflow-hidden">
             <Map
-              key={`${totalLocatedPoints > 0 ? 'located' : 'empty'}-${Math.round(defaultLat * 100)}-${Math.round(defaultLng * 100)}`}
+              ref={mapRef}
               initialViewState={{
                 longitude: defaultLng,
                 latitude: defaultLat,
                 zoom: defaultZoom,
+              }}
+              onLoad={() => {
+                if (totalLocatedPoints > 0 && !hasCenteredRef.current) {
+                  hasCenteredRef.current = true;
+                  mapRef.current?.jumpTo({ center: [defaultLng, defaultLat], zoom: 13 });
+                }
               }}
               mapStyle="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"
               style={{ width: '100%', height: '100%' }}
@@ -402,7 +380,7 @@ export default function Dashboard() {
                       name={user.name}
                       role={user.designations?.[0] || user.role || user.roles?.[0] || 'Member'}
                       status={memberStatus}
-                      onCall={() => initiateCall(user.id, user.name, false)}
+                      onCall={user.id === currentUser?.id ? undefined : () => initiateCall(user.id, user.name, false)}
                     />
                   );
                 })
@@ -488,13 +466,13 @@ function TeamMember({ name, role, status, onCall }: any) {
           <p className="text-[10px] font-mono text-[#94A3B8] tracking-widest uppercase mt-1 truncate">{role}</p>
         </div>
       </div>
-      <button
+      {onCall && <button
         onClick={onCall}
         aria-label={`Call ${name}`}
         className="p-2.5 bg-white/5 border border-[#1E293B] rounded-full hover:bg-white/10 text-[#94A3B8] hover:text-[#F7931A] hover:border-[#F7931A]/30 transition-all shrink-0"
       >
         <PhoneCall size={14} />
-      </button>
+      </button>}
     </div>
   );
 }

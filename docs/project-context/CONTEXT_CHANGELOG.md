@@ -4,15 +4,27 @@ This document tracks updates and modifications to the persistent engineering kno
 
 ---
 
+## [v1.4.2] — 2026-12-16
+### Six Repaired Features: Documents Brought in Line With the Code
+- **Trigger:** User request to finish the six items that still did not work (calls, live map, Team page, dashboard figures, sign-out after an hour, lost photos).
+- **Documents Updated:**
+  - `CHANGELOG.md`, `CURRENT_STATE.md`: 1.4.2, test results, and what has not been tested.
+  - `KNOWN_ISSUES.md`: `ISSUE-04`, `ISSUE-09` and `ISSUE-28` rewritten; resolved rows corrected.
+  - `BUSINESS_RULES.md`: `BR-COMMS-01` (who gets live positions), `BR-COMMS-02` (contacts, call ids, end reasons), `BR-ISSUE-09` (where files are kept), rate limit of `/auth/refresh`.
+  - `API_REFERENCE.md`: `GET /calls/contacts`, `locationAgeMs`, definitions of the dashboard counters, call events and acknowledgements.
+  - `ARCHITECTURE.md`, `WORKFLOWS.md`, `FEATURE_CATALOG.md`, `PROJECT_OVERVIEW.md`, `PROJECT_INDEX.md`: removed statements that calls carry no sound and that the map does not work; 1.4.1 had left them in.
+  - `TESTING_AND_OPERATIONS.md`, `DEPENDENCIES_AND_INTEGRATIONS.md`: storage and TURN settings, map worker script.
+  - `FILE_OWNERSHIP_MAP.md`, `REPOSITORY_MAP.md`: new files.
+
 ## [v1.4.1] — 2026-12-15
 ### Operational & UI Bugfixes (Calls, Live Map, Team, Dashboard, Refresh Tokens, Render Storage)
 - **Trigger:** User report of six remaining broken behaviors (`ISSUE-20`, `ISSUE-21`, `ISSUE-23`, `ISSUE-26`, `ISSUE-08`, `ISSUE-05`).
 - **Documents Updated:**
-  - `KNOWN_ISSUES.md`: Moved `ISSUE-05`, `ISSUE-08`, `ISSUE-20`, `ISSUE-21`, `ISSUE-22`, `ISSUE-23`, and `ISSUE-26` to Resolved; updated `ISSUE-10` and `PLAN-01`.
+  - `KNOWN_ISSUES.md`: Moved `ISSUE-05`, `ISSUE-08`, `ISSUE-20`, `ISSUE-21`, `ISSUE-22`, `ISSUE-23`, `ISSUE-24`, and `ISSUE-26` to Resolved; updated `ISSUE-10` and `PLAN-01`.
   - `CURRENT_STATE.md`: Updated test count (492/492 in 21 files), build/lint status, capability statuses, and remaining actions.
   - `API_REFERENCE.md`: Documented `POST /auth/refresh`, session response fields, `GET /users/locations` coordinates, `GET /issues/stats/dashboard` counts, and Supabase Storage signed redirects.
   - `FILE_OWNERSHIP_MAP.md`: Added `supabase-storage.service.ts`, `routing-storage.service.ts`, and updated `map/page.tsx` and `team/page.tsx` descriptions.
-  - `CHANGELOG.md` and `CONTEXT_CHANGELOG.md`: Logged `1.4.1` changes and documentation sync.
+  - `CHANGELOG.md` and `CONTEXT_CHANGELOG.md`: Logged `1.4.1` changes (including `ISSUE-24`, `ISSUE-31`, and MapLibre worker sync) and documentation sync.
 
 ## [v1.4.0] — 2026-12-15
 ### Security and Correctness Hardening, and a Review of Every Document Against the Code
