@@ -8,7 +8,7 @@ This changelog records verified software modifications, architectural milestones
 
 ### A Refused Supabase Key Is No Longer Reported as a Wrong Password
 - **Summary:** when Supabase refuses the API's own key ("Invalid API key", "Legacy API keys are disabled"), the API now answers `503` and logs the reason. It used to answer `401`, which signed everybody out or looked like a wrong password. Found while replacing the leaked keys (`OPS-01`). Only the API changes.
-- **Verification:** `npm run test -w apps/api`: 549 of 549 tests in 22 files; `npm run lint -w apps/api`: no findings; API build passes. The installed Supabase library was run against a local server that refuses the key, to confirm the form of the error. Not deployed yet.
+- **Verification:** `npm run test -w apps/api`: 549 of 549 tests in 22 files; `npm run lint -w apps/api`: no findings; API build passes. The installed Supabase library was run against a local server that refuses the key, to confirm the form of the error. Deployed to Render on 2026-12-16; Supabase accepts both keys set there.
 
 ## [1.5.0] — 2026-12-16
 

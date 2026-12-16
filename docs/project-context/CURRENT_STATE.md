@@ -1,7 +1,7 @@
 # Current Repository State
 
 **Verification Date:** December 16, 2026  
-**Git Branch:** `main`, commit `480e549` (1.5.0). The history was rewritten on 2026-12-16, so older commit numbers in these documents no longer exist.  
+**Git Branch:** `main`, commit `983de23` (1.5.1). The history was rewritten on 2026-12-16, so older commit numbers in these documents no longer exist.  
 **Latest Verification:** 549 passing tests (Vitest, 22 files), 0 lint findings (Oxlint), API and web production builds passing.
 
 ---
@@ -22,7 +22,7 @@
 | 1.4.0: API start-up with Render's settings, including losing the database and getting it back | 27 of 27 |
 
 - **Not tested yet:** the real Supabase project (sign-in, storage, connection pooler), which was simulated in every check above; a real TURN relay; real phones and mobile networks; Safari and Firefox.
-- **Deployment:** the API runs 1.5.0 on Render since 2026-12-16. 1.5.1 (a refused Supabase key is `503`, not `401`) is not deployed yet. The web app's host has not been checked. `OPS-01` and `OPS-02` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) are still open.
+- **Deployment:** the API runs 1.5.1 on Render and the web app is on Vercel, both since 2026-12-16. Both deploy by themselves when `main` is pushed. `OPS-01` and `OPS-02` in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) are still open.
 
 ---
 
